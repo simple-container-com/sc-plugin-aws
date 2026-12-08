@@ -83,6 +83,11 @@ type awsPlugin struct {
 	// (cloudflare) that owns DNS for an AWS-provisioned Lambda / ECS /
 	// static-site domain.
 	broker *hplugin.GRPCBroker
+
+	// newContext replaces pulumiContextFromHeader's runtime.NewContext in
+	// tests (a mocked Pulumi context instead of a live monitor). nil in
+	// production.
+	newContext func(context.Context, *scpluginv1.RequestHeader) (*runtime.Context, error)
 }
 
 // version is stamped by the release workflow via
@@ -214,6 +219,9 @@ func (p *awsPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*scp
 // has no immutable digest), and a nil engine turns that into a panic that
 // exits status 2 → SC core's engine sees "waiting for RPCs: EOF".
 func (p *awsPlugin) pulumiContextFromHeader(ctx context.Context, h *scpluginv1.RequestHeader) (*runtime.Context, error) {
+	if p.newContext != nil {
+		return p.newContext(ctx, h)
+	}
 	return runtime.NewContext(ctx, h, runtime.WithLocalEngineFallback(p.progress))
 }
 
@@ -284,6 +292,26 @@ func (p *awsPlugin) Provision(ctx context.Context, req *scpluginv1.ProvisionRequ
 	if !ok {
 		return nil, errors.Errorf("sc-plugin-aws does not know how to provision %q", req.GetResourceType())
 	}
+
+	// The registrar bridge (PeerClient to SC core + the registrar that
+	// collects peer-call failures) is torn down by a defer registered
+	// BEFORE runtime.Settle's, so — defers being LIFO — it runs AFTER
+	// Settle has drained every pending ApplyT. Registrar calls are
+	// ApplyT continuations (registrar.go) that may still be in flight
+	// when the driver returns; s3-bucket even nests them inside an
+	// ApplyT on BucketDomainName. Closing the peer first cancels those
+	// PeerInvokes mid-call.
+	//
+	// Live-caught 2026-12-08 on alphamind-co/devops base-stack provision
+	// (runs 48068860440, 48067985310): `defer peer.Close()` sat below
+	// `defer runtime.Settle`, so the peer closed while the s3-bucket's
+	// cloudflare NewOverrideHeaderRule / NewRecord PeerInvokes were still
+	// running. The cloudflare plugin logged "context canceled", the
+	// WorkersRoute (sometimes the Record / WorkerScript too) never got
+	// registered, the preview planned to delete them — and the run was
+	// green because the ApplyT error went nowhere. See closeRegistrarBridge.
+	var bridge registrarBridge
+	defer p.closeRegistrarBridge(&bridge, &resp, &err)
 
 	rctx, err := p.pulumiContextFromHeader(ctx, req.GetHeader())
 	if err != nil {
@@ -415,8 +443,11 @@ func (p *awsPlugin) Provision(ctx context.Context, req *scpluginv1.ProvisionRequ
 		if perr != nil {
 			return nil, errors.Wrap(perr, "open PeerClient to SC core for registrar bridge")
 		}
-		defer peer.Close()
-		params.Registrar = newSCCoreRegistrar(peer, req.GetHeader(), rpn, req.GetRegistrarType(), req.GetRegistrarMainDomain())
+		// No `defer peer.Close()` here: the bridge defer at the top of
+		// Provision closes it after runtime.Settle (see there).
+		bridge.peer = peer
+		bridge.registrar = newSCCoreRegistrar(peer, req.GetHeader(), rpn, req.GetRegistrarType(), req.GetRegistrarMainDomain())
+		params.Registrar = bridge.registrar
 	}
 	out, err := fn(rctx.Pulumi, api.Stack{Name: req.GetHeader().GetStackName()}, input, params)
 	if err != nil {

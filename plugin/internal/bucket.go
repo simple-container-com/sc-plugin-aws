@@ -262,7 +262,12 @@ func createS3Bucket(ctx *sdk.Context, input S3BucketInput) (*PrivateBucketOutput
 	var domainRecord sdk.AnyOutput
 	if staticSite.Domain != "" {
 		domainRecord = bucket.BucketDomainName.ApplyT(func(endpoint string) (*api.ResourceOutput, error) {
-			_, err = input.Registrar.NewOverrideHeaderRule(ctx, input.Stack, pApi.OverrideHeaderRule{
+			// Local err: assigning the enclosing function's err from this
+			// continuation raced with the function's own use of it. The
+			// registrar calls' real failures happen in their own ApplyTs and
+			// are collected by the plugin's registrar (main.go
+			// closeRegistrarBridge), which fails Provision.
+			_, err := input.Registrar.NewOverrideHeaderRule(ctx, input.Stack, pApi.OverrideHeaderRule{
 				Name:     input.Name,
 				FromHost: staticSite.Domain,
 				ToHost:   bucket.BucketDomainName,
