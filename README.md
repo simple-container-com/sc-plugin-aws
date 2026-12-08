@@ -28,6 +28,8 @@ release unless an operator pins a specific version via
 - `aws-rds-mysql`
 - `aws-cloudtrail-security-alerts` (CloudTrail metric filters + alarms
   for SOC2 CC6.1 / CC7.1, ISO 27001 A.8.2 / A.8.15 / A.8.16)
+- `aws-cloudtrail-trail` (a CloudTrail trail with its own private log
+  bucket; see [below](#cloudtrail-trail-aws-cloudtrail-trail))
 - `aws-ses-smtp-user` (Amazon SES SMTP credentials; see
   [below](#ses-smtp-credentials-aws-ses-smtp-user))
 - `aws-ses-configuration-set` (SES configuration set publishing
@@ -67,7 +69,7 @@ sc-plugin-aws/
 │   ├── auth.go                        ← AccountConfig, state/secrets provider configs
 │   ├── bucket.go / ecr_repository.go / rds_postgres.go / rds_mysql.go / aws_lambda.go
 │   ├── ses_smtp_user.go
-│   ├── ecs_fargate.go / static_website.go / cloudtrail_security_alerts.go
+│   ├── ecs_fargate.go / static_website.go / cloudtrail_security_alerts.go / cloudtrail_trail.go
 │   └── go.mod                         ← depends only on simple-container-com/api
 └── plugin/                            ← driver tier. Own Go module; the plugin binary.
     ├── cmd/
@@ -590,6 +592,81 @@ confirm its subscription once it knows the topic ARN. Deploy in two steps:
 
 The topic is not encrypted with KMS: SES cannot publish to a topic encrypted
 with the AWS-managed `alias/aws/sns` key.
+
+## CloudTrail trail (`aws-cloudtrail-trail`)
+
+Declared in a parent stack's `server.yaml`, `aws-cloudtrail-trail` creates a
+CloudTrail trail in the provider's region and a dedicated log bucket for it:
+
+- the bucket `<trail>-logs-<account>`, private (all four public-access-block
+  flags on, `BucketOwnerEnforced` ownership), encrypted with SSE-S3 (or
+  SSE-KMS with `kmsKeyArn`), with a lifecycle rule expiring log files after
+  `logBucket.retentionDays`;
+- a bucket policy allowing only `cloudtrail.amazonaws.com`, and only for
+  this trail (`aws:SourceArn` = the trail ARN), to `s3:GetBucketAcl` on the
+  bucket and `s3:PutObject` on `AWSLogs/<account>/*` with
+  `s3:x-amz-acl = bucket-owner-full-control`; plus a deny of any non-TLS
+  request;
+- the trail, created after the bucket policy, recording events through
+  advanced event selectors: management events per
+  `managementEvents.readWriteType`, and one selector per `s3DataEvents`
+  entry (`eventCategory = Data`, `resources.type = AWS::S3::Object`,
+  `resources.ARN` starting with `arn:aws:s3:::<bucket>/`, plus a
+  `readOnly` filter unless `All`).
+
+```yaml
+# .sc/stacks/<parent>/server.yaml
+plugins:
+  aws:
+    source:
+      type: github-release
+      repository: simple-container-com/sc-plugin-aws
+      version: <a release that includes aws-cloudtrail-trail>
+
+resources:
+  resources:
+    prod:
+      resources:
+        account-trail:
+          type: aws-cloudtrail-trail
+          config:
+            credentials: "${auth:aws}"
+            account: "${auth:aws.projectId}"
+            # name: account-trail            # default: <resource>-<env>, e.g. account-trail-prod
+            # multiRegion: true              # default
+            # includeGlobalServiceEvents: true
+            # enableLogFileValidation: true
+            managementEvents:
+              readWriteType: All             # All (default) | WriteOnly | None
+            s3DataEvents:                    # object-level events of these buckets
+              - bucket: blog-media--prod
+                readWriteType: All           # All (default) | ReadOnly | WriteOnly
+              - bucket: blog-backups--prod
+                readWriteType: WriteOnly
+            logBucket:
+              retentionDays: 365             # default
+            # kmsKeyArn: arn:aws:kms:eu-central-1:123456789012:key/...
+```
+
+| Config | Default | Meaning |
+| --- | --- | --- |
+| `name` | `<resource>-<env>` | Trail name (3-128 letters, digits, `.`, `_`, `-`, no two separators in a row). SC's `--` env separator is collapsed to `-` in the default. |
+| `multiRegion` | `true` | Record events from every region. |
+| `includeGlobalServiceEvents` | `true` | Record IAM / STS / CloudFront events. |
+| `enableLogFileValidation` | `true` | Write signed digest files (pairs with `aws-cloudtrail-security-alerts`' `trailName` pre-flight). |
+| `managementEvents.readWriteType` | `All` | `All`, `WriteOnly` or `None`. `None` requires at least one `s3DataEvents` entry. |
+| `s3DataEvents[].bucket` | | Bucket **name** (not ARN) whose object-level events are recorded. Data events are billed per event. |
+| `s3DataEvents[].readWriteType` | `All` | `All`, `ReadOnly` or `WriteOnly`. |
+| `logBucket.retentionDays` | `365` | Days before log files expire. |
+| `kmsKeyArn` | | KMS key for the trail's log files and the bucket's default encryption. The key policy must already allow `cloudtrail.amazonaws.com` to use it; SC does not manage the key. |
+
+The parent stack exports `<resource>--<env>-trail-arn`, `-trail-name` and
+`-trail-log-bucket-name`. There is no compute processor: nothing consumes a
+trail through `uses:`. The bucket name embeds the account ID, so the trail
+name plus `-logs-<account>` must fit in 63 characters.
+
+Declare one trail per account (it is multi-region by default); a second
+multi-region trail records, and bills, every management event twice.
 
 ## S3 bucket access key rotation (`accessKeyVersion`)
 
