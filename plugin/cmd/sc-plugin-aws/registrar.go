@@ -6,6 +6,8 @@ package main
 import (
 	"fmt"
 	"runtime/debug"
+	"strings"
+	"sync"
 
 	"github.com/pkg/errors"
 	sdk "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -68,6 +70,72 @@ type scCoreRegistrar struct {
 	typeToken  string
 	mainDomain string
 	header     *scpluginv1.RequestHeader
+
+	// errs collects every failed registrar call. The calls run inside
+	// ApplyT continuations, so their error lands in an Output that,
+	// for most callers, nothing awaits — the driver returns, the run is
+	// green, and whatever the registrar plugin did not get to register
+	// drops out of the Pulumi program and is planned as a delete.
+	// Provision reads Err() after runtime.Settle (closeRegistrarBridge)
+	// and fails the RPC instead.
+	mu   sync.Mutex
+	errs []error
+}
+
+// collect records *err (if set) as a failed registrar call. Deferred
+// BEFORE recoverApplyT in each ApplyT so it also sees a recovered panic.
+func (r *scCoreRegistrar) collect(err *error) {
+	if *err == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errs = append(r.errs, *err)
+}
+
+// Err returns every registrar call that failed so far, or nil. Only
+// complete once the Pulumi context has been drained (runtime.Settle).
+func (r *scCoreRegistrar) Err() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.errs) == 0 {
+		return nil
+	}
+	msgs := make([]string, 0, len(r.errs))
+	for _, e := range r.errs {
+		msgs = append(msgs, e.Error())
+	}
+	return errors.Errorf("%d registrar call(s) to %q failed; the resources they register would be missing from the Pulumi program and planned for deletion: %s",
+		len(r.errs), r.pluginName, strings.Join(msgs, "; "))
+}
+
+// registrarBridge is what Provision opens to reach the registrar plugin:
+// the PeerClient to SC core and the registrar wrapping it. Both nil when
+// the request carries no registrar.
+type registrarBridge struct {
+	peer      *scPlugin.PeerClient
+	registrar *scCoreRegistrar
+}
+
+// closeRegistrarBridge must run AFTER runtime.Settle (Provision defers it
+// first): by then every registrar ApplyT has finished, so no PeerInvoke
+// is in flight when the peer closes, and Err() is complete. A failed
+// registrar call fails the RPC unless an earlier error already did.
+func (p *awsPlugin) closeRegistrarBridge(b *registrarBridge, resp **scpluginv1.ProvisionResponse, err *error) {
+	if b.registrar != nil {
+		if rerr := b.registrar.Err(); rerr != nil {
+			if p.progress != nil {
+				p.progress.Error("provision", rerr.Error())
+			}
+			if *err == nil {
+				*resp = nil
+				*err = rerr
+			}
+		}
+	}
+	if b.peer != nil {
+		_ = b.peer.Close()
+	}
 }
 
 func newSCCoreRegistrar(peer *scPlugin.PeerClient, header *scpluginv1.RequestHeader, pluginName, typeToken, mainDomain string) *scCoreRegistrar {
@@ -111,6 +179,7 @@ func (r *scCoreRegistrar) ProvisionRecords(_ *sdk.Context, _ pApi.ProvisionParam
 // when ValueOut is zero-state, and we use `Value` instead.
 func (r *scCoreRegistrar) NewRecord(ctx *sdk.Context, record api.DnsRecord) (*api.ResourceOutput, error) {
 	urnOut := record.ValueOut.ApplyT(func(resolvedValue string) (urn string, err error) {
+		defer r.collect(&err)
 		defer recoverApplyT(&err, "NewRecord")
 		if resolvedValue == "" {
 			resolvedValue = record.Value
@@ -142,6 +211,7 @@ func (r *scCoreRegistrar) NewOverrideHeaderRule(ctx *sdk.Context, stack api.Stac
 		toHost = sdk.String("")
 	}
 	urnOut := toHost.ToStringOutput().ApplyT(func(resolvedToHost string) (urn string, err error) {
+		defer r.collect(&err)
 		defer recoverApplyT(&err, "NewOverrideHeaderRule")
 		req := &scpluginv1.NewOverrideHeaderRuleRequest{
 			Header:         r.cloneHeader(),
@@ -183,6 +253,7 @@ func (r *scCoreRegistrar) ProvisionDomainForEndpoint(ctx *sdk.Context, stack api
 		target = sdk.String("")
 	}
 	urnOut := target.ToStringOutput().ApplyT(func(resolvedTargetHost string) (urn string, err error) {
+		defer r.collect(&err)
 		defer recoverApplyT(&err, "ProvisionDomainForEndpoint")
 		req := &scpluginv1.ProvisionDomainForEndpointRequest{
 			Header:             r.cloneHeader(),
