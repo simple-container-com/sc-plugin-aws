@@ -22,6 +22,7 @@ func init() {
 		aws.ResourceTypeRdsMysql:                 RdsMysql,
 		aws.ResourceTypeEcrRepository:            EcrRepository,
 		aws.ResourceTypeCloudTrailSecurityAlerts: CloudTrailSecurityAlerts,
+		aws.ResourceTypeCloudTrailTrail:          CloudTrailTrail,
 		aws.ResourceTypeSesSmtpUser:              SesSmtpUser,
 		aws.ResourceTypeSesConfigurationSet:      SesConfigurationSet,
 	})

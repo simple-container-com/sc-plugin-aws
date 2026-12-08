@@ -39,6 +39,7 @@ func init() {
 
 		// security
 		ResourceTypeCloudTrailSecurityAlerts: ReadCloudTrailSecurityAlertsConfig,
+		ResourceTypeCloudTrailTrail:          ReadCloudTrailTrailConfig,
 
 		// ses
 		ResourceTypeSesSmtpUser:         ReadSesSmtpUserConfig,
@@ -82,6 +83,7 @@ func init() {
 			ResourceTypeRdsPostgres,
 			ResourceTypeRdsMysql,
 			ResourceTypeCloudTrailSecurityAlerts,
+			ResourceTypeCloudTrailTrail,
 			ResourceTypeSesSmtpUser,
 			ResourceTypeSesConfigurationSet,
 			// aws-kms here is the Pulumi state-secrets-provider TYPE

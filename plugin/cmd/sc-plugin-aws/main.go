@@ -10,7 +10,7 @@
 //
 //   - AWS Pulumi provider (`aws:index/provider:Provider`).
 //   - Resources: `s3-bucket`, `ecr-repository`, `aws-rds-postgres`,
-//     `aws-rds-mysql`, `aws-cloudtrail-security-alerts`,
+//     `aws-rds-mysql`, `aws-cloudtrail-security-alerts`, `aws-cloudtrail-trail`,
 //     `aws-ses-smtp-user`, `aws-ses-configuration-set`.
 //   - Templates: `ecs-fargate`, `aws-lambda`, `aws-static-website`.
 //   - State backend: `s3-bucket` (via the `aws-token` auth block).
@@ -118,6 +118,7 @@ func (p *awsPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*scp
 			awsApi.ResourceTypeRdsPostgres,
 			awsApi.ResourceTypeRdsMysql,
 			awsApi.ResourceTypeCloudTrailSecurityAlerts,
+			awsApi.ResourceTypeCloudTrailTrail,
 			awsApi.ResourceTypeSesSmtpUser,
 			awsApi.ResourceTypeSesConfigurationSet,
 			awsApi.TemplateTypeEcsFargate,
@@ -259,6 +260,7 @@ var provisionDispatch = map[string]provisionFunc{
 	awsApi.ResourceTypeRdsPostgres:              awsInternal.RdsPostgres,
 	awsApi.ResourceTypeRdsMysql:                 awsInternal.RdsMysql,
 	awsApi.ResourceTypeCloudTrailSecurityAlerts: awsInternal.CloudTrailSecurityAlerts,
+	awsApi.ResourceTypeCloudTrailTrail:          awsInternal.CloudTrailTrail,
 	awsApi.ResourceTypeSesSmtpUser:              awsInternal.SesSmtpUser,
 	awsApi.ResourceTypeSesConfigurationSet:      awsInternal.SesConfigurationSet,
 	awsApi.TemplateTypeEcsFargate:               awsInternal.EcsFargate,
@@ -794,6 +796,9 @@ func decodeTypedConfig(resourceType string, inputs map[string]*scpluginv1.InputV
 		return cfg, decodeInputsAs(inputs, cfg)
 	case awsApi.ResourceTypeCloudTrailSecurityAlerts:
 		cfg := &awsApi.CloudTrailSecurityAlertsConfig{}
+		return cfg, decodeInputsAs(inputs, cfg)
+	case awsApi.ResourceTypeCloudTrailTrail:
+		cfg := &awsApi.CloudTrailTrailConfig{}
 		return cfg, decodeInputsAs(inputs, cfg)
 	case awsApi.ResourceTypeSesSmtpUser:
 		cfg := &awsApi.SesSmtpUser{}
