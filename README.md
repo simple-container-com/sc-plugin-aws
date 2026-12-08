@@ -21,7 +21,8 @@ release unless an operator pins a specific version via
 - `aws-kms` stack-secrets provider + the KMS-key resource that backs it
 
 **Resources:**
-- `s3-bucket`
+- `s3-bucket` (access key rotation via `accessKeyVersion`; see
+  [below](#s3-bucket-access-key-rotation-accesskeyversion))
 - `ecr-repository`
 - `aws-rds-postgres`
 - `aws-rds-mysql`
@@ -589,3 +590,42 @@ confirm its subscription once it knows the topic ARN. Deploy in two steps:
 
 The topic is not encrypted with KMS: SES cannot publish to a topic encrypted
 with the AWS-managed `alias/aws/sns` key.
+
+## S3 bucket access key rotation (`accessKeyVersion`)
+
+An `s3-bucket` creates an IAM user with one access key, exported to
+consumers as `S3_*` env vars and `${resource:<name>.access-key}` /
+`${resource:<name>.secret-key}`. To rotate that key (e.g. after a leak),
+set `accessKeyVersion`:
+
+```yaml
+# .sc/stacks/<parent>/server.yaml
+resources:
+  resources:
+    prod:
+      resources:
+        blog-media:
+          type: s3-bucket
+          config:
+            credentials: "${auth:aws}"
+            account: "${auth:aws.projectId}"
+            accessKeyVersion: 2   # was unset (= 1); bump by one per rotation
+```
+
+`accessKeyVersion` unset, `0` or `1` keeps the original key (Pulumi
+resource `<name>--<env>-access-key`), so existing stacks see no change on
+upgrade. `N >= 2` names it `<name>--<env>-access-key-v<N>`; changing the
+number makes the next provision **create the new key and delete the old one
+in the same update** (IAM allows two keys per user). The export names do not
+change, so consumers pick up the new key on their next deploy.
+
+Rotation procedure:
+
+1. Bump `accessKeyVersion` (e.g. unset → `2`, `2` → `3`) and provision the
+   parent stack. The old key stops working as soon as this finishes.
+2. Redeploy every stack that consumes the bucket (`uses: [<name>]`), so it
+   receives the new key.
+
+Between the two steps consumers still hold the deleted key: uploads, and any
+backup job that runs in that window, fail with `InvalidAccessKeyId`. Run
+step 2 right after step 1, and re-run or check backups scheduled in between.

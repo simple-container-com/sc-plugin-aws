@@ -29,6 +29,9 @@ type S3BucketInput struct {
 	Stack          api.Stack
 	AllowOnlyHttps bool
 	Tags           sdk.StringMap
+	// AccessKeyVersion selects the Pulumi name of the user's access key;
+	// see bucketAccessKeyResourceName.
+	AccessKeyVersion int
 }
 
 type PrivateBucketOutput struct {
@@ -68,6 +71,8 @@ func S3Bucket(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params
 		StaticSite:     bucketCfg.StaticSiteConfig,
 		AllowOnlyHttps: bucketCfg.AllowOnlyHttps,
 		Tags:           tags,
+
+		AccessKeyVersion: bucketCfg.AccessKeyVersion,
 	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to provision private bucket")
@@ -77,6 +82,9 @@ func S3Bucket(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params
 }
 
 func createS3Bucket(ctx *sdk.Context, input S3BucketInput) (*PrivateBucketOutput, error) {
+	if input.AccessKeyVersion < 0 {
+		return nil, errors.Errorf("s3-bucket %q: `accessKeyVersion` must not be negative, got %d", input.Name, input.AccessKeyVersion)
+	}
 	opts := []sdk.ResourceOption{
 		sdk.Provider(input.Provider),
 	}
@@ -178,10 +186,16 @@ func createS3Bucket(ctx *sdk.Context, input S3BucketInput) (*PrivateBucketOutput
 	}
 	ctx.Export(toBucketUserExport(input.Name), user.Name)
 
-	input.Log.Info(ctx.Context(), "configure access key for user having access to s3 bucket...")
-	accessKey, err := iam.NewAccessKey(ctx, fmt.Sprintf("%s-access-key", input.Name), &iam.AccessKeyArgs{
+	// Rotation: the key's Pulumi name carries accessKeyVersion, so bumping it
+	// makes Pulumi create the new key and delete the old one in the same
+	// update (IAM allows two keys per user). The exports below keep their
+	// names, so every consumer (S3_* env vars, ${resource:<name>.access-key}
+	// / .secret-key) reads the new key on its next deploy.
+	accessKeyName := bucketAccessKeyResourceName(input.Name, input.AccessKeyVersion)
+	input.Log.Info(ctx.Context(), "configure access key %q for user having access to s3 bucket...", accessKeyName)
+	accessKey, err := iam.NewAccessKey(ctx, accessKeyName, &iam.AccessKeyArgs{
 		User: user.ID(),
-	}, opts...) // TODO: figure out how to handle access key rotation
+	}, opts...)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to provision access key for bucket %q", input.Name)
 	}
@@ -274,6 +288,17 @@ func createS3Bucket(ctx *sdk.Context, input S3BucketInput) (*PrivateBucketOutput
 		BucketPolicy:    bucketPolicy,
 		DomainRecord:    domainRecord,
 	}, nil
+}
+
+// bucketAccessKeyResourceName is the Pulumi logical name of the bucket
+// user's access key. Versions 0 (unset) and 1 MUST keep the historical
+// "<name>-access-key" so stacks provisioned before accessKeyVersion existed
+// see no change; version N >= 2 is "<name>-access-key-v<N>".
+func bucketAccessKeyResourceName(bucketName string, version int) string {
+	if version <= 1 {
+		return fmt.Sprintf("%s-access-key", bucketName)
+	}
+	return fmt.Sprintf("%s-access-key-v%d", bucketName, version)
 }
 
 func toBucketAccessKeySecretExport(bucketName string) string {
