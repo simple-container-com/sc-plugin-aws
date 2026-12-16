@@ -22,7 +22,9 @@ release unless an operator pins a specific version via
 
 **Resources:**
 - `s3-bucket` (access key rotation via `accessKeyVersion`; see
-  [below](#s3-bucket-access-key-rotation-accesskeyversion))
+  [below](#s3-bucket-access-key-rotation-accesskeyversion); prefix-scoped
+  extra credentials via `writers`; see
+  [below](#s3-bucket-prefix-scoped-writers-writers))
 - `ecr-repository`
 - `aws-rds-postgres`
 - `aws-rds-mysql`
@@ -706,3 +708,49 @@ Rotation procedure:
 Between the two steps consumers still hold the deleted key: uploads, and any
 backup job that runs in that window, fail with `InvalidAccessKeyId`. Run
 step 2 right after step 1, and re-run or check backups scheduled in between.
+
+## S3 bucket prefix-scoped writers (`writers`)
+
+The bucket user of an `s3-bucket` holds `s3:*` on the whole bucket. To give
+a service a credential that can only write its own objects, declare a
+writer:
+
+```yaml
+# .sc/stacks/<parent>/server.yaml
+        logos:
+          type: s3-bucket
+          config:
+            credentials: "${auth:aws}"
+            account: "${auth:aws.projectId}"
+            writers:
+              - name: app-images
+                actions: [s3:PutObject, s3:DeleteObject]
+                prefixes: [profiles/, accounts/]
+```
+
+Each writer gets its own IAM user `<bucket>-writer-<name>`, an inline policy
+with one statement allowing exactly `actions` on
+`arn:aws:s3:::<bucket>/<prefix>*` for each prefix, and an access key. Nothing
+else: no `s3:ListBucket`, no bucket-level action, no object outside the
+prefixes. The bucket policy is unchanged, so its HTTPS-only deny applies to
+writers too.
+
+| Field | Rule |
+| --- | --- |
+| `name` | Lowercase letters, digits, hyphens; unique per bucket. `<bucket>-writer-<name>` must fit IAM's 64-character user name with Pulumi's 8-character suffix. |
+| `actions` | One or more of `s3:PutObject`, `s3:DeleteObject`, `s3:GetObject`. |
+| `prefixes` | One or more key prefixes ending in `/`, with no leading `/` and no `*`, `?` or `$`. |
+
+An invalid writer fails the provision before any resource is created.
+
+The parent exports `<bucket>-writer-<name>-access-key-name` and
+`-access-key-secret` (secret). A consuming stack (`uses: [<bucket>]`) reads
+them only through placeholders, `${resource:<bucket>.<name>-access-key}`
+and `${resource:<bucket>.<name>-secret-key}`; writer keys are never added to
+the `S3_*` env vars, so a writer key reaches only the containers a stack
+explicitly gives it (with `cloudExtras.containerSecrets`, only those
+listed).
+
+Order matters: provision the parent with the writer first. A consumer whose
+parent has no writer exports yet fails its deploy rather than starting
+without the key.

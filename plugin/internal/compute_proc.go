@@ -386,6 +386,38 @@ func S3BucketComputeProcessor(ctx *sdk.Context, stack api.Stack, input api.Resou
 		return nil, errors.Errorf("bucket region is empty for %q (%q)", stack.Name, regionExport)
 	}
 
+	// Prefix-scoped writers reach a consumer only as placeholders, never as
+	// S3_* env vars: a stack must name the writer key it hands to a
+	// container, so it cannot end up in one by default.
+	tplValues := map[string]string{
+		"bucket":     resBucketName,
+		"region":     resBucketRegion,
+		"access-key": resAccessKeyId,
+		"secret-key": resAccessKeySecret,
+	}
+	if err := bucketCfg.ValidateWriters(); err != nil {
+		return nil, err
+	}
+	for _, writer := range bucketCfg.Writers {
+		idExport := toBucketWriterAccessKeyIdExport(bucketName, writer.Name)
+		writerKeyId, err := pApi.GetParentOutput(parentRef, idExport, params.ParentStack.FullReference, false)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to get writer %q access key id from parent stack for %q (%q)", writer.Name, stack.Name, idExport)
+		} else if writerKeyId == "" {
+			return nil, errors.Errorf("writer %q access key id is empty for %q (%q); provision the parent stack first", writer.Name, stack.Name, idExport)
+		}
+		secretExport := toBucketWriterAccessKeySecretExport(bucketName, writer.Name)
+		writerSecret, err := pApi.GetParentOutput(parentRef, secretExport, params.ParentStack.FullReference, true)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to get writer %q access key secret from parent stack for %q (%q)", writer.Name, stack.Name, secretExport)
+		} else if writerSecret == "" {
+			return nil, errors.Errorf("writer %q access key secret is empty for %q (%q); provision the parent stack first", writer.Name, stack.Name, secretExport)
+		}
+		accessKeyTpl, secretKeyTpl := bucketWriterTplKeys(writer.Name)
+		tplValues[accessKeyTpl] = writerKeyId
+		tplValues[secretKeyTpl] = writerSecret
+	}
+
 	collector.AddOutput(ctx, parentRef.Name.ApplyT(func(refName any) any {
 		collector.AddEnvVariableIfNotExist(util.ToEnvVariableName(fmt.Sprintf("S3_%s_REGION", bucketName)), resBucketRegion,
 			input.Descriptor.Type, input.Descriptor.Name, parentStackName)
@@ -404,12 +436,7 @@ func S3BucketComputeProcessor(ctx *sdk.Context, stack api.Stack, input api.Resou
 		collector.AddSecretEnvVariableIfNotExist(util.ToEnvVariableName("S3_SECRET_KEY"), resAccessKeySecret,
 			input.Descriptor.Type, input.Descriptor.Name, parentStackName)
 
-		collector.AddResourceTplExtension(input.Descriptor.Name, map[string]string{
-			"bucket":     resBucketName,
-			"region":     resBucketRegion,
-			"access-key": resAccessKeyId,
-			"secret-key": resAccessKeySecret,
-		})
+		collector.AddResourceTplExtension(input.Descriptor.Name, tplValues)
 
 		return nil
 	}))

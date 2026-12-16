@@ -32,6 +32,8 @@ type S3BucketInput struct {
 	// AccessKeyVersion selects the Pulumi name of the user's access key;
 	// see bucketAccessKeyResourceName.
 	AccessKeyVersion int
+	// Writers are the prefix-scoped writers; see createBucketWriters.
+	Writers []aws.S3BucketWriter
 }
 
 type PrivateBucketOutput struct {
@@ -42,6 +44,7 @@ type PrivateBucketOutput struct {
 	AccessKeySecret sdk.StringOutput
 	BucketPolicy    *s3.BucketPolicy
 	DomainRecord    sdk.AnyOutput
+	Writers         []*BucketWriterOutput
 }
 
 func S3Bucket(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params pApi.ProvisionParams) (*api.ResourceOutput, error) {
@@ -55,6 +58,14 @@ func S3Bucket(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params
 	}
 
 	bucketName := input.ToResName(lo.If(bucketCfg.Name == "", input.Descriptor.Name).Else(bucketCfg.Name))
+	// Fail before anything is created: a half-provisioned writer set would
+	// leave a bucket without the credentials its consumers expect.
+	if err := bucketCfg.ValidateWriters(); err != nil {
+		return nil, err
+	}
+	if err := validateBucketWriterUserNames(bucketName, bucketCfg.Writers); err != nil {
+		return nil, err
+	}
 	params.Log.Info(ctx.Context(), "configure private s3 bucket %q for %q in %q",
 		bucketName, input.StackParams.StackName, input.StackParams.Environment)
 
@@ -73,6 +84,7 @@ func S3Bucket(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params
 		Tags:           tags,
 
 		AccessKeyVersion: bucketCfg.AccessKeyVersion,
+		Writers:          bucketCfg.Writers,
 	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to provision private bucket")
@@ -259,6 +271,11 @@ func createS3Bucket(ctx *sdk.Context, input S3BucketInput) (*PrivateBucketOutput
 		return nil, errors.Wrapf(err, "failed to provision bucket policy")
 	}
 
+	writers, err := createBucketWriters(ctx, input, bucket, opts)
+	if err != nil {
+		return nil, err
+	}
+
 	var domainRecord sdk.AnyOutput
 	if staticSite.Domain != "" {
 		domainRecord = bucket.BucketDomainName.ApplyT(func(endpoint string) (*api.ResourceOutput, error) {
@@ -292,6 +309,7 @@ func createS3Bucket(ctx *sdk.Context, input S3BucketInput) (*PrivateBucketOutput
 		AccessKeySecret: accessKey.Secret,
 		BucketPolicy:    bucketPolicy,
 		DomainRecord:    domainRecord,
+		Writers:         writers,
 	}, nil
 }
 
