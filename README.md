@@ -724,7 +724,7 @@ writer:
             account: "${auth:aws.projectId}"
             writers:
               - name: app-images
-                actions: [s3:PutObject, s3:DeleteObject]
+                actions: ["s3:PutObject", "s3:DeleteObject"]
                 prefixes: [profiles/, accounts/]
 ```
 
