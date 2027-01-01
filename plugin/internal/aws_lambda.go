@@ -347,6 +347,21 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 		params.Log.Info(ctx.Context(), "configure secrets in SecretsManager for %d secrets in stack %q in %q...", len(secrets), stack.Name, deployParams.Environment)
 	}
 
+	// The function's log group. Created here, ahead of the execution role's
+	// policy below, because under cloudExtras.leastPrivilegeRoles that policy
+	// scopes `logs:*` to this group's ARN instead of every log group in the
+	// account. It depends on nothing but resScope/tags/opts, so the move is
+	// free; Pulumi keys its URN on name and type, not source order.
+	accessLogGroupName := fmt.Sprintf("%s-access-logs", resScope)
+	params.Log.Info(ctx.Context(), "configure cloudwatch access log group for %q in %q...", stack.Name, deployParams.Environment)
+	logGroup, err := cloudwatch.NewLogGroup(ctx, accessLogGroupName, &cloudwatch.LogGroupArgs{
+		Name: sdk.String(accessLogGroupName),
+		Tags: tags,
+	}, opts...)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to create access logs group for api gateway")
+	}
+
 	// Custom policy allowing to read secrets. Deliberately placed after the
 	// secrets above — see the note where it used to be built.
 	lambdaRoles := []string{
@@ -390,7 +405,8 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 	}
 
 	// Least privilege: scope secretsmanager to the secrets THIS stack created
-	// rather than "*" (every secret in the account). Opt-in via the same
+	// and logs to the function's own log group, rather than "*" (every secret
+	// and every log group in the account). Opt-in via the same
 	// cloudExtras.leastPrivilegeRoles flag the ecs-fargate path honours, and
 	// built exactly the same way — see lambdaExtraPolicy for why it is not the
 	// default and what stays on "*".
@@ -403,24 +419,35 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 		for _, secret := range secrets {
 			secretARNs = append(secretARNs, secret.Secret.Arn)
 		}
+		// Only the ENI actions stay on "*" — see lambdaPolicyScope.BaseActions.
 		baseActions := []string{
-			"logs:CreateLogStream",
-			"logs:CreateLogGroup",
-			"logs:DescribeLogStreams",
-			"logs:PutLogEvents",
 			"ec2:DescribeNetworkInterfaces",
 			"ec2:CreateNetworkInterface",
 			"ec2:DeleteNetworkInterface",
 			"ec2:DescribeInstances",
 			"ec2:AttachNetworkInterface",
 		}
+		logActions := []string{
+			"logs:CreateLogStream",
+			"logs:CreateLogGroup",
+			"logs:DescribeLogStreams",
+			"logs:PutLogEvents",
+		}
 		extraActions := awsCloudExtras.AwsRoles
 		params.Log.Info(ctx.Context(),
-			"least-privilege roles: scoping secretsmanager access for %q in %q to %d stack secret(s)...",
-			stack.Name, deployParams.Environment, len(secrets))
+			"least-privilege roles: scoping secretsmanager access for %q in %q to %d stack secret(s), logs to %q...",
+			stack.Name, deployParams.Environment, len(secrets), accessLogGroupName)
 		extraPolicyArgs.Description = sdk.String(fmt.Sprintf("Allows lambda for stack %s to read its own secrets", stack.Name))
-		extraPolicyArgs.Policy = secretARNs.ToStringArrayOutput().ApplyT(func(arns []string) string {
-			return lambdaExtraPolicy(baseActions, extraActions, arns)
+		extraPolicyArgs.Policy = sdk.All(secretARNs.ToStringArrayOutput(), logGroup.Arn).ApplyT(func(args []any) string {
+			arns, _ := args[0].([]string)
+			logGroupARN, _ := args[1].(string)
+			return lambdaExtraPolicy(lambdaPolicyScope{
+				BaseActions:  baseActions,
+				LogActions:   logActions,
+				LogGroupARNs: lambdaLogGroupARNs(logGroupARN),
+				SecretARNs:   arns,
+				ExtraActions: extraActions,
+			})
 		}).(sdk.StringOutput)
 	}
 
@@ -477,16 +504,6 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 	}
 	for name, value := range stackConfig.Env {
 		envVariables[name] = sdk.String(value)
-	}
-
-	accessLogGroupName := fmt.Sprintf("%s-access-logs", resScope)
-	params.Log.Info(ctx.Context(), "configure cloudwatch access log group for %q in %q...", stack.Name, deployParams.Environment)
-	logGroup, err := cloudwatch.NewLogGroup(ctx, accessLogGroupName, &cloudwatch.LogGroupArgs{
-		Name: sdk.String(accessLogGroupName),
-		Tags: tags,
-	}, opts...)
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to create access logs group for api gateway")
 	}
 
 	// Concurrency knobs — both opt-in. See aws.CloudExtras godoc for the
