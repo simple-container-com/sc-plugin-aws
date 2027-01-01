@@ -9,14 +9,28 @@ import (
 	"testing"
 )
 
-// lambdaBaseActions mirrors the non-secretsmanager actions the lambda
-// execution role always needs; kept here so the tests state the expected
-// shape rather than importing it from the call site.
-var lambdaBaseActions = []string{
-	"logs:CreateLogStream",
-	"logs:PutLogEvents",
-	"ec2:CreateNetworkInterface",
-	"ec2:DeleteNetworkInterface",
+const (
+	lambdaTestLogGroupARN = "arn:aws:logs:eu-central-1:123456789012:log-group:stack-a--staging-access-logs"
+	lambdaTestSecretARN   = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:stack-a--staging--values--TOKEN-AbCdEf"
+	lambdaTestSecretARN2  = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:stack-a--staging--values--OTHER-GhIjKl"
+)
+
+// lambdaTestBaseActions / lambdaTestLogActions mirror the call site, kept here
+// so the tests state the expected shape rather than importing it.
+var (
+	lambdaTestBaseActions = []string{"ec2:CreateNetworkInterface", "ec2:DeleteNetworkInterface"}
+	lambdaTestLogActions  = []string{"logs:CreateLogStream", "logs:PutLogEvents"}
+)
+
+// lambdaTestScope is the fully-populated scope; each test overrides the one
+// field it is about, so a new field cannot silently go untested everywhere.
+func lambdaTestScope() lambdaPolicyScope {
+	return lambdaPolicyScope{
+		BaseActions:  lambdaTestBaseActions,
+		LogActions:   lambdaTestLogActions,
+		LogGroupARNs: lambdaLogGroupARNs(lambdaTestLogGroupARN),
+		SecretARNs:   []string{lambdaTestSecretARN, lambdaTestSecretARN2},
+	}
 }
 
 func lambdaPolicyDoc(t *testing.T, policy string) []struct {
@@ -46,13 +60,10 @@ func lambdaPolicyDoc(t *testing.T, policy string) []struct {
 // secret ARNs, never "*". A regression here re-grants every lambda in the
 // account read access to every secret in it (incident 2027-01-01).
 func TestLambdaExtraPolicySecretsAreStackScoped(t *testing.T) {
-	arns := []string{
-		"arn:aws:secretsmanager:eu-central-1:123456789012:secret:stack-a--staging--values--TOKEN-AbCdEf",
-		"arn:aws:secretsmanager:eu-central-1:123456789012:secret:stack-a--staging--values--OTHER-GhIjKl",
-	}
+	scope := lambdaTestScope()
 
 	var sawSecrets bool
-	for _, s := range lambdaPolicyDoc(t, lambdaExtraPolicy(lambdaBaseActions, nil, arns)) {
+	for _, s := range lambdaPolicyDoc(t, lambdaExtraPolicy(scope)) {
 		for _, a := range s.Action {
 			if !strings.HasPrefix(a, "secretsmanager:") {
 				continue
@@ -63,10 +74,10 @@ func TestLambdaExtraPolicySecretsAreStackScoped(t *testing.T) {
 					t.Fatalf("secretsmanager granted on %q — every secret in the account is readable: %+v", r, s)
 				}
 			}
-			if len(s.Resource) != len(arns) {
-				t.Fatalf("want the %d stack secret ARNs, got %v", len(arns), s.Resource)
+			if len(s.Resource) != len(scope.SecretARNs) {
+				t.Fatalf("want the %d stack secret ARNs, got %v", len(scope.SecretARNs), s.Resource)
 			}
-			for i, want := range arns {
+			for i, want := range scope.SecretARNs {
 				if s.Resource[i] != want {
 					t.Errorf("resource[%d] = %q, want %q", i, s.Resource[i], want)
 				}
@@ -82,7 +93,9 @@ func TestLambdaExtraPolicySecretsAreStackScoped(t *testing.T) {
 // An empty Resource list is rejected by IAM ("Policy statement must contain
 // resources"), so the statement has to be dropped, not emitted empty.
 func TestLambdaExtraPolicyOmitsSecretStatementWhenNoSecrets(t *testing.T) {
-	policy := lambdaExtraPolicy(lambdaBaseActions, nil, nil)
+	scope := lambdaTestScope()
+	scope.SecretARNs = nil
+	policy := lambdaExtraPolicy(scope)
 
 	if strings.Contains(policy, "secretsmanager:") {
 		t.Fatalf("secretsmanager statement emitted for a stack with no secrets: %s", policy)
@@ -94,15 +107,100 @@ func TestLambdaExtraPolicyOmitsSecretStatementWhenNoSecrets(t *testing.T) {
 	}
 }
 
-// Logging and ENI actions cannot be resource-scoped for Lambda (the ENIs do
-// not exist until AWS creates them), so they must keep "*" — dropping them
-// breaks VPC-attached functions and CloudWatch logging.
-func TestLambdaExtraPolicyKeepsBaseActionsOnWildcard(t *testing.T) {
-	stmts := lambdaPolicyDoc(t, lambdaExtraPolicy(lambdaBaseActions, nil, []string{
-		"arn:aws:secretsmanager:eu-central-1:123456789012:secret:stack-a--staging--values--TOKEN-AbCdEf",
-	}))
+// Logs go to the function's OWN log group, not every log group in the account.
+// Account-wide logs:* lets a compromised function read nothing, but it does let
+// it write into (and create) any other stack's log group — forging or drowning
+// another service's audit trail.
+func TestLambdaExtraPolicyLogsAreGroupScoped(t *testing.T) {
+	want := map[string]bool{
+		lambdaTestLogGroupARN:        false,
+		lambdaTestLogGroupARN + ":*": false,
+	}
 
-	for _, want := range lambdaBaseActions {
+	var sawLogs bool
+	for _, s := range lambdaPolicyDoc(t, lambdaExtraPolicy(lambdaTestScope())) {
+		for _, a := range s.Action {
+			if !strings.HasPrefix(a, "logs:") {
+				continue
+			}
+			sawLogs = true
+			for _, r := range s.Resource {
+				if r == "*" {
+					t.Fatalf("logs granted on %q — any log group in the account is writable: %+v", r, s)
+				}
+				if _, ok := want[r]; !ok {
+					t.Errorf("unexpected log resource %q", r)
+					continue
+				}
+				want[r] = true
+			}
+		}
+	}
+	if !sawLogs {
+		t.Fatal("no logs statement at all — the function would be unable to log")
+	}
+	for arn, seen := range want {
+		if !seen {
+			// PutLogEvents needs the ":*" stream form, CreateLogStream the bare
+			// group form. Missing either breaks logging at runtime, silently.
+			t.Errorf("log resource %q missing from the policy", arn)
+		}
+	}
+}
+
+// lambdaLogGroupARNs normalises whichever form the provider hands back, so the
+// policy does not end up with "...:log-group:name:*:*" or a missing stream ARN.
+func TestLambdaLogGroupARNsNormaliseTrailingWildcard(t *testing.T) {
+	want := []string{lambdaTestLogGroupARN, lambdaTestLogGroupARN + ":*"}
+
+	for _, in := range []string{lambdaTestLogGroupARN, lambdaTestLogGroupARN + ":*"} {
+		got := lambdaLogGroupARNs(in)
+		if len(got) != len(want) {
+			t.Fatalf("lambdaLogGroupARNs(%q) = %v, want %v", in, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("lambdaLogGroupARNs(%q)[%d] = %q, want %q", in, i, got[i], want[i])
+			}
+		}
+	}
+
+	if got := lambdaLogGroupARNs(""); got != nil {
+		t.Errorf("empty ARN should yield no resources, got %v", got)
+	}
+}
+
+// Defensive fallback: an unresolvable log-group ARN must still produce a VALID
+// policy. A function that cannot write logs at all is harder to diagnose than
+// one that can write too many, so this widens rather than emitting an empty
+// Resource list that IAM rejects outright.
+func TestLambdaExtraPolicyFallsBackToWildcardWithoutLogGroup(t *testing.T) {
+	scope := lambdaTestScope()
+	scope.LogGroupARNs = nil
+
+	var sawLogs bool
+	for _, s := range lambdaPolicyDoc(t, lambdaExtraPolicy(scope)) {
+		if len(s.Resource) == 0 {
+			t.Fatalf("empty Resource list would be rejected by IAM: %+v", s)
+		}
+		for _, a := range s.Action {
+			if strings.HasPrefix(a, "logs:") {
+				sawLogs = true
+			}
+		}
+	}
+	if !sawLogs {
+		t.Fatal("logs statement dropped entirely — the function would be unable to log")
+	}
+}
+
+// The ENI actions cannot be resource-scoped for Lambda (the ENIs do not exist
+// until AWS creates them), so they must keep "*" — dropping them breaks
+// VPC-attached functions.
+func TestLambdaExtraPolicyKeepsBaseActionsOnWildcard(t *testing.T) {
+	stmts := lambdaPolicyDoc(t, lambdaExtraPolicy(lambdaTestScope()))
+
+	for _, want := range lambdaTestBaseActions {
 		var ok bool
 		for _, s := range stmts {
 			for _, a := range s.Action {
@@ -126,10 +224,12 @@ func TestLambdaExtraPolicyKeepsBaseActionsOnWildcard(t *testing.T) {
 // was added for — which also means a stack CAN opt back into account-wide
 // secret reads, visibly, by naming the action itself.
 func TestLambdaExtraPolicyExtraActionsStayExplicit(t *testing.T) {
-	policy := lambdaExtraPolicy(lambdaBaseActions, []string{"s3:GetObject", "sqs:SendMessage"}, nil)
+	scope := lambdaTestScope()
+	scope.SecretARNs = nil
+	scope.ExtraActions = []string{"s3:GetObject", "sqs:SendMessage"}
 
-	stmts := lambdaPolicyDoc(t, policy)
-	for _, want := range []string{"s3:GetObject", "sqs:SendMessage"} {
+	stmts := lambdaPolicyDoc(t, lambdaExtraPolicy(scope))
+	for _, want := range scope.ExtraActions {
 		var ok bool
 		for _, s := range stmts {
 			for _, a := range s.Action {
@@ -146,16 +246,17 @@ func TestLambdaExtraPolicyExtraActionsStayExplicit(t *testing.T) {
 		}
 	}
 
-	// And they must not be merged into the scoped secret statement.
-	scoped := lambdaExtraPolicy(lambdaBaseActions, []string{"s3:GetObject"}, []string{"arn:aws:secretsmanager:eu-central-1:123456789012:secret:x-AbCdEf"})
-	for _, s := range lambdaPolicyDoc(t, scoped) {
-		var hasSecret, hasExtra bool
+	// And they must not be merged into a scoped statement, which would widen it.
+	scoped := lambdaTestScope()
+	scoped.ExtraActions = []string{"s3:GetObject"}
+	for _, s := range lambdaPolicyDoc(t, lambdaExtraPolicy(scoped)) {
+		var hasScoped, hasExtra bool
 		for _, a := range s.Action {
-			hasSecret = hasSecret || strings.HasPrefix(a, "secretsmanager:")
+			hasScoped = hasScoped || strings.HasPrefix(a, "secretsmanager:") || strings.HasPrefix(a, "logs:")
 			hasExtra = hasExtra || a == "s3:GetObject"
 		}
-		if hasSecret && hasExtra {
-			t.Fatalf("extra actions merged into the scoped secret statement, widening it: %+v", s)
+		if hasScoped && hasExtra {
+			t.Fatalf("extra actions merged into a scoped statement, widening it: %+v", s)
 		}
 	}
 }
@@ -164,16 +265,17 @@ func TestLambdaExtraPolicyExtraActionsStayExplicit(t *testing.T) {
 // it leaks secret metadata (names, rotation config, tags) account-wide
 // otherwise, which is how an attacker enumerates what to read next.
 func TestLambdaExtraPolicyScopesDescribeSecret(t *testing.T) {
-	arn := "arn:aws:secretsmanager:eu-central-1:123456789012:secret:stack-a--staging--values--TOKEN-AbCdEf"
+	scope := lambdaTestScope()
+	scope.SecretARNs = []string{lambdaTestSecretARN}
 
 	var sawDescribe bool
-	for _, s := range lambdaPolicyDoc(t, lambdaExtraPolicy(lambdaBaseActions, nil, []string{arn})) {
+	for _, s := range lambdaPolicyDoc(t, lambdaExtraPolicy(scope)) {
 		for _, a := range s.Action {
 			if a != "secretsmanager:DescribeSecret" {
 				continue
 			}
 			sawDescribe = true
-			if len(s.Resource) != 1 || s.Resource[0] != arn {
+			if len(s.Resource) != 1 || s.Resource[0] != lambdaTestSecretARN {
 				t.Errorf("DescribeSecret is not stack-scoped: %v", s.Resource)
 			}
 		}
