@@ -318,10 +318,22 @@ func createS3Bucket(ctx *sdk.Context, input S3BucketInput) (*PrivateBucketOutput
 // "<name>-access-key" so stacks provisioned before accessKeyVersion existed
 // see no change; version N >= 2 is "<name>-access-key-v<N>".
 func bucketAccessKeyResourceName(bucketName string, version int) string {
+	return accessKeyResourceName(fmt.Sprintf("%s-access-key", bucketName), version)
+}
+
+// accessKeyResourceName versions the Pulumi logical name of an IAM access
+// key. Versions 0 (unset) and 1 MUST return base unchanged, so a stack
+// provisioned before its resource grew an accessKeyVersion sees no diff;
+// version N >= 2 appends "-v<N>". Renaming the key resource is what makes a
+// rotation a create-then-delete within one update, which IAM permits because
+// a user may hold two keys. Every access key in this plugin names itself
+// through here, so the rotation semantics are identical across bucket users,
+// bucket writers and SES SMTP users.
+func accessKeyResourceName(base string, version int) string {
 	if version <= 1 {
-		return fmt.Sprintf("%s-access-key", bucketName)
+		return base
 	}
-	return fmt.Sprintf("%s-access-key-v%d", bucketName, version)
+	return fmt.Sprintf("%s-v%d", base, version)
 }
 
 func toBucketAccessKeySecretExport(bucketName string) string {

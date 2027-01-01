@@ -62,7 +62,12 @@ func createBucketWriters(ctx *sdk.Context, input S3BucketInput, bucket *s3.Bucke
 			return nil, errors.Wrapf(err, "failed to provision writer policy %q for bucket %q", writer.Name, input.Name)
 		}
 
-		accessKey, err := iam.NewAccessKey(ctx, resName+"-access-key", &iam.AccessKeyArgs{
+		// Rotation: the key's Pulumi name carries the writer's
+		// accessKeyVersion, so bumping it makes Pulumi create the new key and
+		// delete the old one in the same update. The exports keep their names,
+		// so the consumer reads the new key on its next deploy.
+		accessKeyName := bucketWriterAccessKeyResourceName(input.Name, writer)
+		accessKey, err := iam.NewAccessKey(ctx, accessKeyName, &iam.AccessKeyArgs{
 			User: user.Name,
 		}, opts...)
 		if err != nil {
@@ -114,6 +119,15 @@ func validateBucketWriterUserNames(bucketName string, writers []aws.S3BucketWrit
 
 func bucketWriterResourceName(bucketName, writer string) string {
 	return fmt.Sprintf("%s-writer-%s", bucketName, writer)
+}
+
+// bucketWriterAccessKeyResourceName is the Pulumi logical name of a writer's
+// access key, versioned by the writer's accessKeyVersion. Unset or 1 keeps
+// "<bucket>-writer-<name>-access-key", which every writer provisioned before
+// the field existed is already called.
+func bucketWriterAccessKeyResourceName(bucketName string, writer aws.S3BucketWriter) string {
+	base := bucketWriterResourceName(bucketName, writer.Name) + "-access-key"
+	return accessKeyResourceName(base, writer.AccessKeyVersion)
 }
 
 func toBucketWriterUserExport(bucketName, writer string) string {

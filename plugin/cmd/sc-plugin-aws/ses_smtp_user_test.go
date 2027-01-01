@@ -55,3 +55,17 @@ func TestDecodeTypedConfig_SesSmtpUser(t *testing.T) {
 	require.Equal(t, creds, in.CredentialsValue())
 	require.NoError(t, in.Validate())
 }
+
+func TestDecodeTypedConfig_SesSmtpUserAccessKeyVersion(t *testing.T) {
+	raw, err := json.Marshal(&api.PluginFieldConfig{
+		TypeName: awsApi.ResourceTypeSesSmtpUser,
+		Raw:      map[string]any{"identities": []any{"innmind.com"}, "accessKeyVersion": 3},
+	})
+	require.NoError(t, err)
+	var cfg map[string]any
+	require.NoError(t, json.Unmarshal(raw, &cfg))
+
+	decoded, err := decodeTypedConfig(awsApi.ResourceTypeSesSmtpUser, requestInputs(t, cfg))
+	require.NoError(t, err)
+	require.Equal(t, 3, decoded.(*awsApi.SesSmtpUser).AccessKeyVersion)
+}
