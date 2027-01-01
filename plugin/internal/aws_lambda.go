@@ -269,59 +269,13 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 		return nil, errors.Wrapf(err, "failed to create iam policy attachment")
 	}
 
-	// Custom policy allowing to read secrets
-	lambdaRoles := []string{
-		"secretsmanager:GetSecretValue",
-		"secretsmanager:DescribeSecret",
-		"logs:CreateLogStream",
-		"logs:CreateLogGroup",
-		"logs:DescribeLogStreams",
-		"logs:PutLogEvents",
-		"ec2:DescribeNetworkInterfaces",
-		"ec2:CreateNetworkInterface",
-		"ec2:DeleteNetworkInterface",
-		"ec2:DescribeInstances",
-		"ec2:AttachNetworkInterface",
-	}
-	params.Log.Info(ctx.Context(), "adding extra roles %q for lambda %q...", strings.Join(awsCloudExtras.AwsRoles, ","), stack.Name)
-	lambdaRoles = append(lambdaRoles, awsCloudExtras.AwsRoles...)
-	extraPolicyName := fmt.Sprintf("%s-xpolicy", resScope)
-	params.Log.Info(ctx.Context(), "configure extra policy %q for %q in %q...", extraPolicyName, stack.Name, deployParams.Environment)
-	extraPolicy, err := iam.NewPolicy(ctx, extraPolicyName, &iam.PolicyArgs{
-		Description: sdk.String(fmt.Sprintf("Allows reading secrets in lambda for stack %s", stack.Name)),
-		Name:        sdk.String(extraPolicyName),
-		Tags:        tags,
-		Policy: sdk.All().ApplyT(func(args []interface{}) (sdk.StringOutput, error) {
-			policy := map[string]interface{}{
-				"Version": "2012-10-17",
-				"Statement": []map[string]any{
-					{
-						"Effect":   "Allow",
-						"Resource": "*",
-						"Action":   lambdaRoles,
-					},
-				},
-			}
-			policyJSON, err := json.Marshal(policy)
-			if err != nil {
-				return sdk.StringOutput{}, err
-			}
-			return sdk.String(policyJSON).ToStringOutput(), nil
-		}).(sdk.StringOutput),
-	}, opts...)
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to create extra policy for lambda role")
-	}
-
-	extraPolicyAttachmentName := fmt.Sprintf("%s-xp-attach", resScope)
-	params.Log.Info(ctx.Context(), "configure IAM policy attachment %q for %q in %q...", extraPolicyAttachmentName, stack.Name, deployParams.Environment)
-	_, err = iam.NewRolePolicyAttachment(ctx, extraPolicyAttachmentName, &iam.RolePolicyAttachmentArgs{
-		Role:      lambdaExecutionRole.Name,
-		PolicyArn: extraPolicy.Arn,
-	}, opts...)
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to create extra policy attachment for lambda role")
-	}
+	// The execution role's custom policy (`<resScope>-xpolicy`) is created
+	// AFTER the secrets below, not here: under cloudExtras.leastPrivilegeRoles
+	// its secretsmanager statement is scoped to the ARNs of the secrets this
+	// stack provisions, which do not exist yet at this point. Resource names
+	// and URNs are unchanged by the move — Pulumi keys them on name and type,
+	// not on source order — and nothing between here and there reads
+	// `extraPolicy` or mutates `opts`.
 
 	// SECRETS — two modes:
 	//
@@ -391,6 +345,98 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 			secrets = append(secrets, s)
 		}
 		params.Log.Info(ctx.Context(), "configure secrets in SecretsManager for %d secrets in stack %q in %q...", len(secrets), stack.Name, deployParams.Environment)
+	}
+
+	// Custom policy allowing to read secrets. Deliberately placed after the
+	// secrets above — see the note where it used to be built.
+	lambdaRoles := []string{
+		"secretsmanager:GetSecretValue",
+		"secretsmanager:DescribeSecret",
+		"logs:CreateLogStream",
+		"logs:CreateLogGroup",
+		"logs:DescribeLogStreams",
+		"logs:PutLogEvents",
+		"ec2:DescribeNetworkInterfaces",
+		"ec2:CreateNetworkInterface",
+		"ec2:DeleteNetworkInterface",
+		"ec2:DescribeInstances",
+		"ec2:AttachNetworkInterface",
+	}
+	params.Log.Info(ctx.Context(), "adding extra roles %q for lambda %q...", strings.Join(awsCloudExtras.AwsRoles, ","), stack.Name)
+	lambdaRoles = append(lambdaRoles, awsCloudExtras.AwsRoles...)
+	extraPolicyName := fmt.Sprintf("%s-xpolicy", resScope)
+	params.Log.Info(ctx.Context(), "configure extra policy %q for %q in %q...", extraPolicyName, stack.Name, deployParams.Environment)
+	extraPolicyArgs := &iam.PolicyArgs{
+		Description: sdk.String(fmt.Sprintf("Allows reading secrets in lambda for stack %s", stack.Name)),
+		Name:        sdk.String(extraPolicyName),
+		Tags:        tags,
+		Policy: sdk.All().ApplyT(func(args []interface{}) (sdk.StringOutput, error) {
+			policy := map[string]interface{}{
+				"Version": "2012-10-17",
+				"Statement": []map[string]any{
+					{
+						"Effect":   "Allow",
+						"Resource": "*",
+						"Action":   lambdaRoles,
+					},
+				},
+			}
+			policyJSON, err := json.Marshal(policy)
+			if err != nil {
+				return sdk.StringOutput{}, err
+			}
+			return sdk.String(policyJSON).ToStringOutput(), nil
+		}).(sdk.StringOutput),
+	}
+
+	// Least privilege: scope secretsmanager to the secrets THIS stack created
+	// rather than "*" (every secret in the account). Opt-in via the same
+	// cloudExtras.leastPrivilegeRoles flag the ecs-fargate path honours, and
+	// built exactly the same way — see lambdaExtraPolicy for why it is not the
+	// default and what stays on "*".
+	//
+	// The legacy branch above is left byte-identical on purpose: switching
+	// every existing stack to the new document shape would rewrite the policy
+	// of every deployed lambda in the fleet for no behavioural gain.
+	if cloudExtras.LeastPrivilegeRoles {
+		secretARNs := sdk.StringArray{}
+		for _, secret := range secrets {
+			secretARNs = append(secretARNs, secret.Secret.Arn)
+		}
+		baseActions := []string{
+			"logs:CreateLogStream",
+			"logs:CreateLogGroup",
+			"logs:DescribeLogStreams",
+			"logs:PutLogEvents",
+			"ec2:DescribeNetworkInterfaces",
+			"ec2:CreateNetworkInterface",
+			"ec2:DeleteNetworkInterface",
+			"ec2:DescribeInstances",
+			"ec2:AttachNetworkInterface",
+		}
+		extraActions := awsCloudExtras.AwsRoles
+		params.Log.Info(ctx.Context(),
+			"least-privilege roles: scoping secretsmanager access for %q in %q to %d stack secret(s)...",
+			stack.Name, deployParams.Environment, len(secrets))
+		extraPolicyArgs.Description = sdk.String(fmt.Sprintf("Allows lambda for stack %s to read its own secrets", stack.Name))
+		extraPolicyArgs.Policy = secretARNs.ToStringArrayOutput().ApplyT(func(arns []string) string {
+			return lambdaExtraPolicy(baseActions, extraActions, arns)
+		}).(sdk.StringOutput)
+	}
+
+	extraPolicy, err := iam.NewPolicy(ctx, extraPolicyName, extraPolicyArgs, opts...)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to create extra policy for lambda role")
+	}
+
+	extraPolicyAttachmentName := fmt.Sprintf("%s-xp-attach", resScope)
+	params.Log.Info(ctx.Context(), "configure IAM policy attachment %q for %q in %q...", extraPolicyAttachmentName, stack.Name, deployParams.Environment)
+	_, err = iam.NewRolePolicyAttachment(ctx, extraPolicyAttachmentName, &iam.RolePolicyAttachmentArgs{
+		Role:      lambdaExecutionRole.Name,
+		PolicyArn: extraPolicy.Arn,
+	}, opts...)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to create extra policy attachment for lambda role")
 	}
 
 	lambdaSizeMb := lo.If(stackConfig.MaxMemory == nil, 128).Else(lo.FromPtr(stackConfig.MaxMemory))
