@@ -100,7 +100,13 @@ func SesSmtpUser(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, par
 		return nil, errors.Wrapf(err, "failed to provision ses send policy for %q", resName)
 	}
 
-	accessKey, err := iam.NewAccessKey(ctx, fmt.Sprintf("%s-ses-smtp-access-key", resName), &iam.AccessKeyArgs{
+	// Rotation: the key's Pulumi name carries accessKeyVersion, so bumping it
+	// makes Pulumi create the new key and delete the old one in the same
+	// update (IAM allows two keys per user). The exports below keep their
+	// names, so the consumer reads the new SMTP password - and, with
+	// apiAccess, the new API key - on its next deploy.
+	accessKeyName := sesSmtpAccessKeyResourceName(resName, cfg.AccessKeyVersion)
+	accessKey, err := iam.NewAccessKey(ctx, accessKeyName, &iam.AccessKeyArgs{
 		User: user.Name,
 	}, opts...)
 	if err != nil {
@@ -381,6 +387,14 @@ func sesSmtpPasswordV4(secret, region string) string {
 		sig = sign(sig, msg)
 	}
 	return base64.StdEncoding.EncodeToString(append([]byte{0x04}, sig...))
+}
+
+// sesSmtpAccessKeyResourceName is the Pulumi logical name of an SES SMTP
+// user's access key, versioned by accessKeyVersion. Unset or 1 keeps
+// "<name>-ses-smtp-access-key", which every SES user provisioned before the
+// field existed is already called, so adding the field diffs nothing.
+func sesSmtpAccessKeyResourceName(resName string, version int) string {
+	return accessKeyResourceName(fmt.Sprintf("%s-ses-smtp-access-key", resName), version)
 }
 
 func toSesIamUserExport(resName string) string {

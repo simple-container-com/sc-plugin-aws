@@ -46,6 +46,14 @@ type S3BucketWriter struct {
 	// Prefixes are key prefixes, each ending in "/"; the policy covers
 	// arn:aws:s3:::<bucket>/<prefix>* for each.
 	Prefixes []string `json:"prefixes" yaml:"prefixes"`
+	// AccessKeyVersion rotates this writer's IAM access key, exactly as
+	// S3Bucket.AccessKeyVersion does for the bucket user. 0 (unset) and 1 keep
+	// the original key (Pulumi resource "<bucket>-writer-<name>-access-key");
+	// N >= 2 names it "...-access-key-v<N>", so bumping the number makes the
+	// next provision create a new key and delete the previous one. The exports
+	// are unchanged, so a consumer picks the new key up on its own next deploy
+	// and fails with InvalidAccessKeyId in between.
+	AccessKeyVersion int `json:"accessKeyVersion,omitempty" yaml:"accessKeyVersion,omitempty"`
 }
 
 // S3BucketWriterActions are the only actions a writer may be granted. All are
@@ -69,6 +77,10 @@ func (b *S3Bucket) ValidateWriters() error {
 			return errors.Errorf("%s: writer %q is declared twice", ResourceTypeS3Bucket, w.Name)
 		}
 		names[w.Name] = true
+
+		if w.AccessKeyVersion < 0 {
+			return errors.Errorf("%s: writer %q: `accessKeyVersion` must not be negative, got %d", ResourceTypeS3Bucket, w.Name, w.AccessKeyVersion)
+		}
 
 		if len(w.Actions) == 0 {
 			return errors.Errorf("%s: writer %q: `actions` must list at least one of %s", ResourceTypeS3Bucket, w.Name, strings.Join(S3BucketWriterActions, ", "))

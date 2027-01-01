@@ -117,6 +117,7 @@ func TestSesSmtpEnvVariablesAndTplExtension(t *testing.T) {
 type sesMocks struct {
 	mu        sync.Mutex
 	resources map[string]resource.PropertyMap
+	names     map[string][]string
 	calls     []string
 }
 
@@ -144,6 +145,10 @@ func (m *sesMocks) NewResource(args sdk.MockResourceArgs) (string, resource.Prop
 		m.resources = map[string]resource.PropertyMap{}
 	}
 	m.resources[args.TypeToken] = out
+	if m.names == nil {
+		m.names = map[string][]string{}
+	}
+	m.names[args.TypeToken] = append(m.names[args.TypeToken], args.Name)
 	m.mu.Unlock()
 	id := args.Name + "-id"
 	if args.TypeToken == "aws:iam/accessKey:AccessKey" {
@@ -248,6 +253,7 @@ func TestSesSmtpUser_RejectsInvalidConfigBeforeCreatingResources(t *testing.T) {
 		"wildcard identity arn":                    {&aws.SesSmtpUser{AccountConfig: aws.AccountConfig{Credentials: creds}, Identities: []string{"arn:aws:ses:eu-central-1:645119433725:identity/innmind.co?"}}, "wildcard"},
 		"name with underscore":                     {&aws.SesSmtpUser{AccountConfig: aws.AccountConfig{Credentials: creds}, Name: "mail_a", Identities: []string{"innmind.com"}}, `name "mail_a"`},
 		"name with uppercase":                      {&aws.SesSmtpUser{AccountConfig: aws.AccountConfig{Credentials: creds}, Name: "mailA", Identities: []string{"innmind.com"}}, `name "mailA"`},
+		"negative access key version":              {&aws.SesSmtpUser{AccountConfig: aws.AccountConfig{Credentials: creds}, Identities: []string{"innmind.com"}, AccessKeyVersion: -1}, "accessKeyVersion"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mocks := &sesMocks{}

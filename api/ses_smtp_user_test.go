@@ -100,3 +100,24 @@ func TestSesSmtpUserValidate_ConfigurationSet(t *testing.T) {
 			To(MatchError(ContainSubstring("configurationSet")), cs)
 	}
 }
+
+func TestSesSmtpUserAccessKeyVersion(t *testing.T) {
+	RegisterTestingT(t)
+
+	base := map[string]any{"identities": []any{"innmind.com"}}
+	res, err := ReadSesSmtpUserConfig(&api.Config{Config: base})
+	Expect(err).ToNot(HaveOccurred())
+	Expect(res.Config.(*SesSmtpUser).AccessKeyVersion).To(Equal(0), "unset stays 0 (original key)")
+
+	res, err = ReadSesSmtpUserConfig(&api.Config{Config: map[string]any{
+		"identities": []any{"innmind.com"}, "accessKeyVersion": 2,
+	}})
+	Expect(err).ToNot(HaveOccurred())
+	Expect(res.Config.(*SesSmtpUser).AccessKeyVersion).To(Equal(2))
+
+	// A negative version is rejected rather than silently treated as unset -
+	// it would otherwise read as "rotate" and do nothing.
+	Expect((&SesSmtpUser{Identities: []string{"innmind.com"}, AccessKeyVersion: -1}).Validate()).
+		To(MatchError(ContainSubstring("accessKeyVersion")))
+	Expect((&SesSmtpUser{Identities: []string{"innmind.com"}, AccessKeyVersion: 3}).Validate()).To(Succeed())
+}

@@ -54,12 +54,26 @@ type SesSmtpUser struct {
 	// the sending quota). The access key ID and secret are then also
 	// exported as `access-key` and `secret-key`.
 	APIAccess bool `json:"apiAccess,omitempty" yaml:"apiAccess,omitempty"`
+	// AccessKeyVersion rotates the user's IAM access key. 0 (unset) and 1 keep
+	// the original key (Pulumi resource "<name>-ses-smtp-access-key"); N >= 2
+	// names it "<name>-ses-smtp-access-key-v<N>", so bumping the number makes
+	// the next provision create a new key and delete the previous one. The
+	// SMTP password is the SigV4 re-encoding of the same IAM secret, so one
+	// bump rotates both SMTP_<NAME>_PASSWORD and, with `apiAccess`,
+	// SES_<NAME>_SECRET_KEY. The exports are unchanged, so a consumer picks the
+	// new credential up on its own next deploy and fails to authenticate to SES
+	// in between - rotate a user that carries live mail during a window where
+	// you can redeploy its consumer promptly.
+	AccessKeyVersion int `json:"accessKeyVersion,omitempty" yaml:"accessKeyVersion,omitempty"`
 }
 
 // Validate checks the fields the plugin cannot default.
 func (c *SesSmtpUser) Validate() error {
 	if len(c.Identities) == 0 {
 		return errors.Errorf("%s: `identities` must list at least one SES identity", ResourceTypeSesSmtpUser)
+	}
+	if c.AccessKeyVersion < 0 {
+		return errors.Errorf("%s: `accessKeyVersion` must not be negative, got %d", ResourceTypeSesSmtpUser, c.AccessKeyVersion)
 	}
 	for i, id := range c.Identities {
 		if strings.TrimSpace(id) == "" {
