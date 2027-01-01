@@ -36,6 +36,17 @@ type CloudExtras struct {
 	ContainerSecrets map[string][]string `json:"containerSecrets,omitempty" yaml:"containerSecrets,omitempty"`
 
 	// All hardening flags default to false to preserve existing stacks.
+	//
+	// LeastPrivilegeRoles applies to both compute templates:
+	//
+	//   - ecs-fargate: a separate task role for the application, and the
+	//     execution policy's secretsmanager access scoped to the stack's own
+	//     secret ARNs.
+	//   - aws-lambda: the execution role's secretsmanager access scoped the
+	//     same way. WITHOUT it the role holds GetSecretValue on "*", so the
+	//     function can read every secret in the AWS account, not just its
+	//     own — turn it on unless the service reads secrets it did not
+	//     declare through `${secret:…}`.
 	LeastPrivilegeRoles             bool `json:"leastPrivilegeRoles,omitempty" yaml:"leastPrivilegeRoles,omitempty"`
 	RestrictTaskIngress             bool `json:"restrictTaskIngress,omitempty" yaml:"restrictTaskIngress,omitempty"`
 	NlbSecurityGroups               bool `json:"nlbSecurityGroups,omitempty" yaml:"nlbSecurityGroups,omitempty"`
