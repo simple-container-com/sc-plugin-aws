@@ -5,6 +5,7 @@ package aws
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -282,5 +283,157 @@ func TestLambdaExtraPolicyScopesDescribeSecret(t *testing.T) {
 	}
 	if !sawDescribe {
 		t.Error("DescribeSecret dropped — the SDK's secret lookups would start failing")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The default document (lambdaPolicyFor) — what a deploy with no cloudExtras
+// at all now produces. The tests above exercise lambdaExtraPolicy with a
+// hand-built scope; these pin the scope the TEMPLATE builds, which is the
+// thing an operator actually gets.
+// ---------------------------------------------------------------------------
+
+// A stack that sets nothing must still get the scoped document. This is the
+// whole point of the 2027-01-02 change: #39/#40 built the scoped policy but
+// left it behind cloudExtras.leastPrivilegeRoles, so the 21 wildcard policies
+// in the account stayed wildcard and would have been rewritten back to "*" by
+// each stack's next deploy.
+func TestLambdaPolicyForIsScopedWithoutAnyFlag(t *testing.T) {
+	policy := lambdaPolicyFor(
+		[]string{lambdaTestSecretARN, lambdaTestSecretARN2},
+		lambdaTestLogGroupARN,
+		nil, // no cloudExtras.awsRoles
+	)
+
+	var sawSecrets, sawLogs bool
+	for _, s := range lambdaPolicyDoc(t, policy) {
+		for _, a := range s.Action {
+			switch {
+			case strings.HasPrefix(a, "secretsmanager:"):
+				sawSecrets = true
+			case strings.HasPrefix(a, "logs:"):
+				sawLogs = true
+			default:
+				continue
+			}
+			for _, r := range s.Resource {
+				if r == "*" {
+					t.Fatalf("%s granted on \"*\" by DEFAULT — every secret/log group in the account: %+v", a, s)
+				}
+			}
+		}
+	}
+	if !sawSecrets {
+		t.Error("no secretsmanager statement — the function cannot read its own secrets")
+	}
+	if !sawLogs {
+		t.Error("no logs statement — the function cannot write its own log group")
+	}
+}
+
+// Every ENI action AWS only supports on "*" must be present, on "*", and in a
+// statement of its own. Dropping them breaks VPC-attached functions; folding
+// them into the secrets or logs statement would widen that statement to "*",
+// which is the bug this change exists to remove.
+func TestLambdaPolicyForKeepsENIActionsInTheirOwnWildcardStatement(t *testing.T) {
+	stmts := lambdaPolicyDoc(t, lambdaPolicyFor([]string{lambdaTestSecretARN}, lambdaTestLogGroupARN, nil))
+
+	found := map[string]bool{}
+	for _, s := range stmts {
+		var hasENI, hasScoped bool
+		for _, a := range s.Action {
+			if strings.HasPrefix(a, "ec2:") {
+				hasENI = true
+				found[a] = true
+			}
+			if strings.HasPrefix(a, "secretsmanager:") || strings.HasPrefix(a, "logs:") {
+				hasScoped = true
+			}
+		}
+		if hasENI {
+			if len(s.Resource) != 1 || s.Resource[0] != "*" {
+				t.Errorf("ENI statement should be on \"*\", got %v", s.Resource)
+			}
+			if hasScoped {
+				t.Errorf("ENI actions share a statement with scoped ones, widening it to \"*\": %+v", s)
+			}
+		}
+	}
+	for _, want := range lambdaBaseActions {
+		if !found[want] {
+			t.Errorf("base action %s missing — VPC-attached functions break without it", want)
+		}
+	}
+}
+
+// Кузя's explicit acceptance criterion, and the roadmap's ("missing one breaks
+// a service at cold start"): a secret does not have to originate in this
+// stack's own `values:` block to be readable.
+//
+// Four origins, four SecretsManager naming schemes, ONE property that has to
+// hold — the template provisions all of them and hands the function their ARNs
+// as env vars, so every ARN it was handed is in the policy:
+//
+//   - the stack's own ${secret:…} values           (`<stack>--<env>--values--X`)
+//   - a resource the PARENT stack provisioned      (`<stack>--<env>--mongodb--<res>--URI`)
+//   - a Component's config on a parent stack       (`<stack>-<component>--<env>--values--X`)
+//   - the single bundle secret, secretsBundle mode (`<stack>--<env>--secrets-bundle--v1`)
+//
+// If this regresses, the function starts up, resolves its env vars, and gets
+// AccessDenied on the first read of whichever secret was dropped.
+func TestLambdaPolicyForKeepsParentAndComponentSecretsReadable(t *testing.T) {
+	const (
+		ownValue      = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:stack-a--staging--values--TOKEN-AbCdEf"
+		fromParent    = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:stack-a--staging--mongodb--main-db--MONGO_URI-GhIjKl"
+		fromComponent = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:infra-my-backup--staging--values--SERVICE_JWT_SECRET-MnOpQr"
+		bundled       = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:stack-a--staging--secrets-bundle--v1-StUvWx"
+	)
+	want := []string{ownValue, fromParent, fromComponent, bundled}
+
+	var got []string
+	for _, s := range lambdaPolicyDoc(t, lambdaPolicyFor(want, lambdaTestLogGroupARN, nil)) {
+		for _, a := range s.Action {
+			if a == "secretsmanager:GetSecretValue" {
+				got = append(got, s.Resource...)
+			}
+		}
+	}
+
+	for _, arn := range want {
+		if !slices.Contains(got, arn) {
+			t.Errorf("secret %q is not readable by the execution role — the function AccessDenies on it at cold start", arn)
+		}
+	}
+
+	// And nothing beyond what it was handed: a policy that quietly widened to
+	// a prefix wildcard (`…:secret:stack-a--staging--*`) would pass the loop
+	// above while re-granting more than this stack's own secrets.
+	for _, arn := range got {
+		if !slices.Contains(want, arn) {
+			t.Errorf("unexpected secret resource %q in the policy", arn)
+		}
+	}
+}
+
+// The break-glass opt-out has to reproduce the pre-2027-01-02 document
+// exactly, so setting cloudExtras.wildcardLambdaPolicy on a stack that
+// regressed is a no-op against what it was running before — not a third,
+// subtly different policy shape.
+func TestLambdaWildcardPolicyReproducesTheLegacyDocument(t *testing.T) {
+	const legacy = `{"Statement":[{"Action":["secretsmanager:GetSecretValue","secretsmanager:DescribeSecret",` +
+		`"logs:CreateLogStream","logs:CreateLogGroup","logs:DescribeLogStreams","logs:PutLogEvents",` +
+		`"ec2:DescribeNetworkInterfaces","ec2:CreateNetworkInterface","ec2:DeleteNetworkInterface",` +
+		`"ec2:DescribeInstances","ec2:AttachNetworkInterface","s3:GetObject"],"Effect":"Allow","Resource":"*"}],` +
+		`"Version":"2012-10-17"}`
+
+	if got := lambdaWildcardPolicy([]string{"s3:GetObject"}); got != legacy {
+		t.Errorf("wildcard opt-out drifted from the legacy document:\n got: %s\nwant: %s", got, legacy)
+	}
+
+	// It is the ONLY producer of an account-wide secrets grant left, and it
+	// says so loudly enough that a reviewer reading a rendered policy can tell
+	// which branch produced it.
+	if !strings.Contains(lambdaWildcardPolicy(nil), `"Resource":"*"`) {
+		t.Error("the opt-out stopped being the wildcard document — then it is not an opt-out")
 	}
 }

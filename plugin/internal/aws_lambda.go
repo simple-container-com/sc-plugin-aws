@@ -4,7 +4,6 @@
 package aws
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -270,12 +269,11 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 	}
 
 	// The execution role's custom policy (`<resScope>-xpolicy`) is created
-	// AFTER the secrets below, not here: under cloudExtras.leastPrivilegeRoles
-	// its secretsmanager statement is scoped to the ARNs of the secrets this
-	// stack provisions, which do not exist yet at this point. Resource names
-	// and URNs are unchanged by the move — Pulumi keys them on name and type,
-	// not on source order — and nothing between here and there reads
-	// `extraPolicy` or mutates `opts`.
+	// AFTER the secrets below, not here: its secretsmanager statement is
+	// scoped to the ARNs of the secrets this stack provisions, which do not
+	// exist yet at this point. Resource names and URNs are unchanged by the
+	// move — Pulumi keys them on name and type, not on source order — and
+	// nothing between here and there reads `extraPolicy` or mutates `opts`.
 
 	// SECRETS — two modes:
 	//
@@ -348,10 +346,10 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 	}
 
 	// The function's log group. Created here, ahead of the execution role's
-	// policy below, because under cloudExtras.leastPrivilegeRoles that policy
-	// scopes `logs:*` to this group's ARN instead of every log group in the
-	// account. It depends on nothing but resScope/tags/opts, so the move is
-	// free; Pulumi keys its URN on name and type, not source order.
+	// policy below, because that policy scopes `logs:*` to this group's ARN
+	// instead of every log group in the account. It depends on nothing but
+	// resScope/tags/opts, so the move is free; Pulumi keys its URN on name
+	// and type, not source order.
 	accessLogGroupName := fmt.Sprintf("%s-access-logs", resScope)
 	params.Log.Info(ctx.Context(), "configure cloudwatch access log group for %q in %q...", stack.Name, deployParams.Environment)
 	logGroup, err := cloudwatch.NewLogGroup(ctx, accessLogGroupName, &cloudwatch.LogGroupArgs{
@@ -362,92 +360,47 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 		return nil, errors.Wrapf(err, "failed to create access logs group for api gateway")
 	}
 
-	// Custom policy allowing to read secrets. Deliberately placed after the
-	// secrets above — see the note where it used to be built.
-	lambdaRoles := []string{
-		"secretsmanager:GetSecretValue",
-		"secretsmanager:DescribeSecret",
-		"logs:CreateLogStream",
-		"logs:CreateLogGroup",
-		"logs:DescribeLogStreams",
-		"logs:PutLogEvents",
-		"ec2:DescribeNetworkInterfaces",
-		"ec2:CreateNetworkInterface",
-		"ec2:DeleteNetworkInterface",
-		"ec2:DescribeInstances",
-		"ec2:AttachNetworkInterface",
-	}
-	params.Log.Info(ctx.Context(), "adding extra roles %q for lambda %q...", strings.Join(awsCloudExtras.AwsRoles, ","), stack.Name)
-	lambdaRoles = append(lambdaRoles, awsCloudExtras.AwsRoles...)
+	// The execution role's custom policy. Deliberately placed after the
+	// secrets and the log group above — see the note where it used to be
+	// built — because its secretsmanager statement names the ARNs of the
+	// secrets THIS stack provisions and its logs statement names this
+	// function's own log group. Neither exists earlier in the function.
+	//
+	// SCOPED BY DEFAULT since 2027-01-02. Anything added to `secrets` after
+	// this point is NOT in the policy and the function gets AccessDenied for
+	// it at cold start, so keep new secret creation above this line; there is
+	// a lint in lambda_policy_default_test.go that enforces the ordering.
 	extraPolicyName := fmt.Sprintf("%s-xpolicy", resScope)
 	params.Log.Info(ctx.Context(), "configure extra policy %q for %q in %q...", extraPolicyName, stack.Name, deployParams.Environment)
+	params.Log.Info(ctx.Context(), "adding extra roles %q for lambda %q...", strings.Join(awsCloudExtras.AwsRoles, ","), stack.Name)
 	extraPolicyArgs := &iam.PolicyArgs{
-		Description: sdk.String(fmt.Sprintf("Allows reading secrets in lambda for stack %s", stack.Name)),
+		Description: sdk.String(fmt.Sprintf("Allows lambda for stack %s to read its own secrets", stack.Name)),
 		Name:        sdk.String(extraPolicyName),
 		Tags:        tags,
-		Policy: sdk.All().ApplyT(func(args []interface{}) (sdk.StringOutput, error) {
-			policy := map[string]interface{}{
-				"Version": "2012-10-17",
-				"Statement": []map[string]any{
-					{
-						"Effect":   "Allow",
-						"Resource": "*",
-						"Action":   lambdaRoles,
-					},
-				},
-			}
-			policyJSON, err := json.Marshal(policy)
-			if err != nil {
-				return sdk.StringOutput{}, err
-			}
-			return sdk.String(policyJSON).ToStringOutput(), nil
-		}).(sdk.StringOutput),
 	}
 
-	// Least privilege: scope secretsmanager to the secrets THIS stack created
-	// and logs to the function's own log group, rather than "*" (every secret
-	// and every log group in the account). Opt-in via the same
-	// cloudExtras.leastPrivilegeRoles flag the ecs-fargate path honours, and
-	// built exactly the same way — see lambdaExtraPolicy for why it is not the
-	// default and what stays on "*".
-	//
-	// The legacy branch above is left byte-identical on purpose: switching
-	// every existing stack to the new document shape would rewrite the policy
-	// of every deployed lambda in the fleet for no behavioural gain.
-	if cloudExtras.LeastPrivilegeRoles {
+	if cloudExtras.WildcardLambdaPolicy {
+		// Break-glass opt-out: the pre-2027-01-02 document, secretsmanager and
+		// logs on "*". Warned about on every deploy on purpose — a stack that
+		// carries this flag is a finding to work off, not a setting.
+		params.Log.Warn(ctx.Context(),
+			"lambda %q in %q: cloudExtras.wildcardLambdaPolicy is set — the execution role can read EVERY secret and write EVERY log group in this AWS account (incident 2027-01-01). Declare the secrets through ${secret:…}, or name the single action in cloudExtras.awsRoles, and drop this flag.",
+			stack.Name, deployParams.Environment)
+		extraPolicyArgs.Description = sdk.String(fmt.Sprintf("Allows reading secrets in lambda for stack %s", stack.Name))
+		extraPolicyArgs.Policy = sdk.String(lambdaWildcardPolicy(awsCloudExtras.AwsRoles)).ToStringOutput()
+	} else {
 		secretARNs := sdk.StringArray{}
 		for _, secret := range secrets {
 			secretARNs = append(secretARNs, secret.Secret.Arn)
 		}
-		// Only the ENI actions stay on "*" — see lambdaPolicyScope.BaseActions.
-		baseActions := []string{
-			"ec2:DescribeNetworkInterfaces",
-			"ec2:CreateNetworkInterface",
-			"ec2:DeleteNetworkInterface",
-			"ec2:DescribeInstances",
-			"ec2:AttachNetworkInterface",
-		}
-		logActions := []string{
-			"logs:CreateLogStream",
-			"logs:CreateLogGroup",
-			"logs:DescribeLogStreams",
-			"logs:PutLogEvents",
-		}
 		extraActions := awsCloudExtras.AwsRoles
 		params.Log.Info(ctx.Context(),
-			"least-privilege roles: scoping secretsmanager access for %q in %q to %d stack secret(s), logs to %q...",
+			"scoping secretsmanager access for %q in %q to %d stack secret(s), logs to %q...",
 			stack.Name, deployParams.Environment, len(secrets), accessLogGroupName)
-		extraPolicyArgs.Description = sdk.String(fmt.Sprintf("Allows lambda for stack %s to read its own secrets", stack.Name))
 		extraPolicyArgs.Policy = sdk.All(secretARNs.ToStringArrayOutput(), logGroup.Arn).ApplyT(func(args []any) string {
 			arns, _ := args[0].([]string)
 			logGroupARN, _ := args[1].(string)
-			return lambdaExtraPolicy(lambdaPolicyScope{
-				BaseActions:  baseActions,
-				LogActions:   logActions,
-				LogGroupARNs: lambdaLogGroupARNs(logGroupARN),
-				SecretARNs:   arns,
-				ExtraActions: extraActions,
-			})
+			return lambdaPolicyFor(arns, logGroupARN, extraActions)
 		}).(sdk.StringOutput)
 	}
 
