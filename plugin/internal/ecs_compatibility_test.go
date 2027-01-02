@@ -4,11 +4,13 @@
 package aws
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	awsProvider "github.com/pulumi/pulumi-aws/sdk/v6/go/aws"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	sdk "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/samber/lo"
 	"github.com/simple-container-com/api/pkg/api"
 	"github.com/simple-container-com/api/pkg/api/logger"
 	pApi "github.com/simple-container-com/api/pkg/clouds/pulumi/api"
@@ -66,6 +68,15 @@ type ecsBuilder func(*sdk.Context, api.Stack, pApi.ProvisionParams, api.StackPar
 
 func renderEcsGraph(t *testing.T, builder ecsBuilder, input *clouds.EcsFargateInput) map[string]resource.PropertyMap {
 	t.Helper()
+	graph, _ := renderEcsGraphWithLog(t, builder, input)
+	return graph
+}
+
+// renderEcsGraphWithLog also returns everything the builder logged at WARN, so
+// a test can assert on an operator-facing warning and not just on the graph.
+func renderEcsGraphWithLog(t *testing.T, builder ecsBuilder, input *clouds.EcsFargateInput) (map[string]resource.PropertyMap, []string) {
+	t.Helper()
+	log := &recordingLogger{Logger: logger.New()}
 	mocks := &compatibilityMocks{inputs: map[string]resource.PropertyMap{}}
 	err := sdk.RunErr(func(ctx *sdk.Context) error {
 		// Stand in for provider-created AWSX children so resource references resolve.
@@ -78,7 +89,6 @@ func renderEcsGraph(t *testing.T, builder ecsBuilder, input *clouds.EcsFargateIn
 				return err
 			}
 		}
-		log := logger.New()
 		provider, err := awsProvider.NewProvider(ctx, "aws", nil)
 		if err != nil {
 			return err
@@ -88,7 +98,28 @@ func renderEcsGraph(t *testing.T, builder ecsBuilder, input *clouds.EcsFargateIn
 	if err != nil {
 		t.Fatal(err)
 	}
-	return mocks.inputs
+	return mocks.inputs, log.warnings()
+}
+
+// recordingLogger keeps the real logger's behaviour (the graph tests rely on
+// nothing about it) and additionally records the WARN lines.
+type recordingLogger struct {
+	logger.Logger
+	mu    sync.Mutex
+	warns []string
+}
+
+func (l *recordingLogger) Warn(ctx context.Context, format string, a ...any) {
+	l.mu.Lock()
+	l.warns = append(l.warns, fmt.Sprintf(format, a...))
+	l.mu.Unlock()
+	l.Logger.Warn(ctx, format, a...)
+}
+
+func (l *recordingLogger) warnings() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.warns...)
 }
 
 func compatibilityInput(extras *clouds.CloudExtras, domain string, static bool) *clouds.EcsFargateInput {
@@ -97,6 +128,37 @@ func compatibilityInput(extras *clouds.CloudExtras, domain string, static bool) 
 		Secrets:          map[string]string{"API_TOKEN": "test-secret"},
 		IngressContainer: clouds.EcsFargateContainer{Name: "app", Port: 8080},
 		Volumes:          []clouds.EcsFargateVolume{{Name: "data"}}}
+}
+
+// ecsCircuitBreakerKey is the one service property the default-on deployment
+// rollback adds on top of origin/main's graph. The
+// compatibility tests assert its shape and then normalise it away, so the
+// byte-for-byte diff against origin/main stays as strict as it was.
+const ecsCircuitBreakerKey = "deploymentCircuitBreaker"
+
+func normaliseEcsCircuitBreaker(t *testing.T, want, got map[string]resource.PropertyMap) {
+	t.Helper()
+	var services int
+	for key, props := range got {
+		if !strings.HasPrefix(key, "awsx:ecs:FargateService/") {
+			continue
+		}
+		services++
+		cb, ok := props[ecsCircuitBreakerKey]
+		if !ok || !cb.IsObject() {
+			t.Fatalf("%s has no deployment circuit breaker: a failed deploy would not roll back", key)
+		}
+		if !cb.ObjectValue()["enable"].BoolValue() || !cb.ObjectValue()["rollback"].BoolValue() {
+			t.Fatalf("%s circuit breaker is not enabled with rollback: %v", key, cb)
+		}
+		if _, ok := want[key][ecsCircuitBreakerKey]; ok {
+			t.Fatalf("origin/main already sets %s — this normalisation now hides a real diff", ecsCircuitBreakerKey)
+		}
+		delete(props, ecsCircuitBreakerKey)
+	}
+	if services != 1 {
+		t.Fatalf("expected one FargateService, got %d", services)
+	}
 }
 
 func TestEcsUnchangedConfigMatchesOriginMain(t *testing.T) {
@@ -108,6 +170,7 @@ func TestEcsUnchangedConfigMatchesOriginMain(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/domain=%s/static=%t", label, domain, static), func(t *testing.T) {
 					want := renderEcsGraph(t, originMainEcsFargateCluster, compatibilityInput(extras, domain, static))
 					got := renderEcsGraph(t, createEcsFargateCluster, compatibilityInput(extras, domain, static))
+					normaliseEcsCircuitBreaker(t, want, got)
 					if !reflect.DeepEqual(want, got) {
 						w, _ := json.MarshalIndent(want, "", "  ")
 						g, _ := json.MarshalIndent(got, "", "  ")
@@ -125,6 +188,7 @@ func TestEcsRollingUpdateOnlyChangesDeploymentPercents(t *testing.T) {
 	extras := &clouds.CloudExtras{RollingUpdate: &clouds.EcsRollingUpdate{MinHealthyPercent: &zero, MaxPercent: &hundred}}
 	want := renderEcsGraph(t, originMainEcsFargateCluster, compatibilityInput(nil, "app.example.com", false))
 	got := renderEcsGraph(t, createEcsFargateCluster, compatibilityInput(extras, "app.example.com", false))
+	normaliseEcsCircuitBreaker(t, want, got)
 	var services int
 	for key, props := range got {
 		if !strings.HasPrefix(key, "awsx:ecs:FargateService/") {
@@ -147,6 +211,94 @@ func TestEcsRollingUpdateOnlyChangesDeploymentPercents(t *testing.T) {
 		w, _ := json.MarshalIndent(want, "", "  ")
 		g, _ := json.MarshalIndent(got, "", "  ")
 		t.Fatalf("rolling update changed more than deployment percents\nwant %s\ngot %s", w, g)
+	}
+}
+
+// Default-on: every ecs-fargate service gets the deployment circuit breaker
+// with rollback, without the stack asking for it. It was off on every service
+// before this change, so a deploy whose new
+// tasks crash-loop stayed half-applied until a human intervened.
+func TestEcsRollbackIsOnByDefault(t *testing.T) {
+	for _, extras := range []*clouds.CloudExtras{nil, {}, {RollingUpdate: &clouds.EcsRollingUpdate{}}} {
+		label, _ := json.Marshal(extras)
+		t.Run(string(label), func(t *testing.T) {
+			var services int
+			for key, props := range renderEcsGraph(t, createEcsFargateCluster, compatibilityInput(extras, "app.example.com", false)) {
+				if !strings.HasPrefix(key, "awsx:ecs:FargateService/") {
+					continue
+				}
+				services++
+				cb, ok := props[ecsCircuitBreakerKey]
+				if !ok || !cb.IsObject() {
+					t.Fatalf("%s has no deployment circuit breaker", key)
+				}
+				if !cb.ObjectValue()["enable"].BoolValue() {
+					t.Errorf("%s circuit breaker not enabled: %v", key, cb)
+				}
+				// enable without rollback only STOPS a failing deployment; it
+				// does not put the previous task definition back.
+				if !cb.ObjectValue()["rollback"].BoolValue() {
+					t.Errorf("%s circuit breaker does not roll back: %v", key, cb)
+				}
+			}
+			if services != 1 {
+				t.Fatalf("expected one FargateService, got %d", services)
+			}
+		})
+	}
+}
+
+// `rollback: false` must emit NO circuit breaker at all, not `enable: false` —
+// so a stack that opts out keeps a graph byte-identical to origin/main and its
+// next deploy is a genuine no-op on the service resource.
+func TestEcsRollbackOptOutMatchesOriginMain(t *testing.T) {
+	off := false
+	extras := &clouds.CloudExtras{RollingUpdate: &clouds.EcsRollingUpdate{Rollback: &off}}
+	want := renderEcsGraph(t, originMainEcsFargateCluster, compatibilityInput(nil, "app.example.com", false))
+	got := renderEcsGraph(t, createEcsFargateCluster, compatibilityInput(extras, "app.example.com", false))
+	for key, props := range got {
+		if !strings.HasPrefix(key, "awsx:ecs:FargateService/") {
+			continue
+		}
+		if _, ok := props[ecsCircuitBreakerKey]; ok {
+			t.Fatalf("rollback: false still emits %s on %s — the service would be updated on the next deploy", ecsCircuitBreakerKey, key)
+		}
+	}
+	if !reflect.DeepEqual(want, got) {
+		w, _ := json.MarshalIndent(want, "", "  ")
+		g, _ := json.MarshalIndent(got, "", "  ")
+		t.Fatalf("rollback opt-out differs from origin/main\nwant %s\ngot %s", w, g)
+	}
+}
+
+// minimumHealthyPercent 0 is legal and sometimes necessary, but it means the
+// service is fully down mid-deploy. It has been found set on services that did
+// not need it, so the deploy has to say so out loud.
+func TestEcsWarnsOnZeroMinimumHealthyPercent(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		extras *clouds.CloudExtras
+		warn   bool
+	}{
+		{name: "defaults do not warn", warn: false},
+		{name: "50/200 does not warn", extras: &clouds.CloudExtras{RollingUpdate: &clouds.EcsRollingUpdate{MinHealthyPercent: lo.ToPtr(50)}}, warn: false},
+		{name: "0/100 warns", extras: &clouds.CloudExtras{RollingUpdate: &clouds.EcsRollingUpdate{MinHealthyPercent: lo.ToPtr(0), MaxPercent: lo.ToPtr(100)}}, warn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, warns := renderEcsGraphWithLog(t, createEcsFargateCluster, compatibilityInput(tc.extras, "app.example.com", false))
+			var got int
+			for _, w := range warns {
+				if strings.Contains(w, "minimumHealthyPercent 0") {
+					got++
+				}
+			}
+			if tc.warn && got == 0 {
+				t.Fatalf("no minimumHealthyPercent warning; warnings were %q", warns)
+			}
+			if !tc.warn && got > 0 {
+				t.Fatalf("unexpected minimumHealthyPercent warning: %q", warns)
+			}
+		})
 	}
 }
 

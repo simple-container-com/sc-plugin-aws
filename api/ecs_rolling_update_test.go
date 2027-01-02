@@ -54,6 +54,27 @@ func TestEcsFargateInput_DeploymentPercents(t *testing.T) {
 	}
 }
 
+func TestEcsFargateInput_DeploymentRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		extras *CloudExtras
+		want   bool
+	}{
+		{name: "no cloudExtras rolls back", want: true},
+		{name: "cloudExtras without rollingUpdate rolls back", extras: &CloudExtras{EnableHTTPS: true}, want: true},
+		{name: "empty rollingUpdate rolls back", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{}}, want: true},
+		{name: "percentages alone do not disable rollback", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{MinHealthyPercent: lo.ToPtr(0), MaxPercent: lo.ToPtr(100)}}, want: true},
+		{name: "explicit true", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{Rollback: lo.ToPtr(true)}}, want: true},
+		{name: "explicit false opts out", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{Rollback: lo.ToPtr(false)}}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			RegisterTestingT(t)
+			in := &EcsFargateInput{CloudExtras: tc.extras}
+			Expect(in.DeploymentRollback()).To(Equal(tc.want))
+		})
+	}
+}
+
 func TestToEcsFargateConfig_RollingUpdate(t *testing.T) {
 	convert := func(clientYAML string) (*EcsFargateInput, error) {
 		var stackCfg api.StackConfigCompose
@@ -90,5 +111,21 @@ func TestToEcsFargateConfig_RollingUpdate(t *testing.T) {
 		RegisterTestingT(t)
 		_, err := convert("cloudExtras:\n  rollingUpdate:\n    minHealthyPercent: 100\n    maxPercent: 100\n")
 		Expect(err).To(MatchError(ContainSubstring("cannot make progress")))
+	})
+
+	// The opt-out has to survive the client.yaml → EcsFargateInput conversion,
+	// not just the accessor: `rollback: false` read as nil would silently turn
+	// the circuit breaker back on for the one stack that asked for it off.
+	t.Run("rollback false survives conversion", func(t *testing.T) {
+		RegisterTestingT(t)
+		in, err := convert("cloudExtras:\n  rollingUpdate:\n    rollback: false\n")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(in.CloudExtras.RollingUpdate).ToNot(BeNil())
+		Expect(in.CloudExtras.RollingUpdate.Rollback).To(Equal(lo.ToPtr(false)))
+		Expect(in.DeploymentRollback()).To(BeFalse())
+		// …and it must not move the percentages off their defaults.
+		minHealthy, max, err := in.DeploymentPercents()
+		Expect(err).ToNot(HaveOccurred())
+		Expect([]int{minHealthy, max}).To(Equal([]int{100, 200}))
 	})
 }

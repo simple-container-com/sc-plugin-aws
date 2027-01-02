@@ -47,11 +47,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"runtime/debug"
+	"strings"
 	"sync"
 
 	"gopkg.in/yaml.v3"
@@ -815,28 +818,28 @@ func decodeTypedConfig(resourceType string, inputs map[string]*scpluginv1.InputV
 	switch resourceType {
 	case awsApi.ResourceTypeS3Bucket:
 		cfg := &awsApi.S3Bucket{}
-		return cfg, decodeInputsAs(inputs, cfg)
+		return cfg, decodeInputsStrictAs(resourceType, inputs, cfg)
 	case awsApi.ResourceTypeEcrRepository:
 		cfg := &awsApi.EcrRepository{}
-		return cfg, decodeInputsAs(inputs, cfg)
+		return cfg, decodeInputsStrictAs(resourceType, inputs, cfg)
 	case awsApi.ResourceTypeRdsPostgres:
 		cfg := &awsApi.PostgresConfig{}
-		return cfg, decodeInputsAs(inputs, cfg)
+		return cfg, decodeInputsStrictAs(resourceType, inputs, cfg)
 	case awsApi.ResourceTypeRdsMysql:
 		cfg := &awsApi.MysqlConfig{}
-		return cfg, decodeInputsAs(inputs, cfg)
+		return cfg, decodeInputsStrictAs(resourceType, inputs, cfg)
 	case awsApi.ResourceTypeCloudTrailSecurityAlerts:
 		cfg := &awsApi.CloudTrailSecurityAlertsConfig{}
-		return cfg, decodeInputsAs(inputs, cfg)
+		return cfg, decodeInputsStrictAs(resourceType, inputs, cfg)
 	case awsApi.ResourceTypeCloudTrailTrail:
 		cfg := &awsApi.CloudTrailTrailConfig{}
-		return cfg, decodeInputsAs(inputs, cfg)
+		return cfg, decodeInputsStrictAs(resourceType, inputs, cfg)
 	case awsApi.ResourceTypeSesSmtpUser:
 		cfg := &awsApi.SesSmtpUser{}
-		return cfg, decodeInputsAs(inputs, cfg)
+		return cfg, decodeInputsStrictAs(resourceType, inputs, cfg)
 	case awsApi.ResourceTypeSesConfigurationSet:
 		cfg := &awsApi.SesConfigurationSet{}
-		return cfg, decodeInputsAs(inputs, cfg)
+		return cfg, decodeInputsStrictAs(resourceType, inputs, cfg)
 	case awsApi.TemplateTypeEcsFargate:
 		// SC core runs ToEcsFargateConfig server-side; the Inputs
 		// map SC-core sends is the serialised *EcsFargateInput. The
@@ -864,6 +867,9 @@ func decodeTypedConfig(resourceType string, inputs map[string]*scpluginv1.InputV
 			if cfg.CloudExtras == nil {
 				cfg.CloudExtras = &awsApi.CloudExtras{}
 			}
+			if err := rejectUnknownFields[awsApi.CloudExtras]("cloudExtras", *cfg.StackConfig.CloudExtras); err != nil {
+				return cfg, err
+			}
 			if _, err := api.ConvertDescriptor(cfg.StackConfig.CloudExtras, cfg.CloudExtras); err != nil {
 				return cfg, errors.Wrap(err, "failed to convert ECS stackConfig.cloudExtras")
 			}
@@ -877,10 +883,100 @@ func decodeTypedConfig(resourceType string, inputs map[string]*scpluginv1.InputV
 		return cfg, decodeInputsAs(inputs, cfg)
 	case awsApi.SecretsProviderTypeAwsKms:
 		cfg := &awsApi.SecretsProviderConfig{}
-		return cfg, decodeInputsAs(inputs, cfg)
+		return cfg, decodeInputsStrictAs(resourceType, inputs, cfg)
 	default:
 		return nil, errors.Errorf("sc-plugin-aws has no config decoder for %q", resourceType)
 	}
+}
+
+// pluginEnvelopeKeys are the keys SC core merges into EVERY plugin config's
+// Inputs map on top of the operator's own YAML (api.PluginFieldConfig's typed
+// slots, see its MarshalJSON). No plugin config struct declares them, so the
+// unknown-field check has to ignore them rather than report them as typos.
+// `credentials` is in the list even though AccountConfig does declare it:
+// ignoring a key can only make the check more permissive, never break a
+// deploy, and not every config on this path embeds AccountConfig.
+var pluginEnvelopeKeys = []string{"type", "url", "projectId", "provision", "credentials"}
+
+// rejectUnknownFields fails when `raw` carries a key that T does not declare.
+//
+// Why: `accessKeyVersion` has been
+// silently dropped by a plugin version that predated the field, so the S3
+// access key the operator believed they had rotated was never rotated — and
+// nothing said so. Every silent drop on an operator-authored config is a
+// setting that looks applied and is not, which is strictly worse than a
+// deploy that stops and names the key.
+//
+// It VALIDATES only: the caller still decodes with the lenient path, so a
+// bug here can reject a deploy but can never change what a deploy applies.
+func rejectUnknownFields[T any](what string, raw any) error {
+	plain, ok := raw.(map[string]any)
+	if !ok {
+		// Not a mapping (nil, or a scalar from a malformed descriptor) — there
+		// are no keys to check, and the real decode reports the shape error.
+		return nil
+	}
+	pruned := make(map[string]any, len(plain))
+	for k, v := range plain {
+		pruned[k] = v
+	}
+	for _, k := range pluginEnvelopeKeys {
+		delete(pruned, k)
+	}
+	b, err := yaml.Marshal(pruned)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	var probe T
+	err = dec.Decode(&probe)
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+	unknown := unknownFieldErrors(err)
+	if len(unknown) == 0 {
+		// A shape error (`cannot unmarshal !!str into bool`), not a typo'd key.
+		// Leave it to the real decode, whose message is about the actual
+		// problem — reporting it here as an unknown field misnames the fault.
+		return nil
+	}
+	return errors.Errorf("%s: sc-plugin-aws does not know %s. Fix the typo, or upgrade the plugin if the field was added in a newer version — it would otherwise be ignored and the setting silently not applied",
+		what, strings.Join(unknown, "; "))
+}
+
+// unknownFieldErrors picks the "field X not found in type Y" lines out of a
+// yaml.TypeError, discarding the shape errors KnownFields(true) reports
+// alongside them. Returns nil when the error carries no unknown field at all.
+func unknownFieldErrors(err error) []string {
+	var typeErr *yaml.TypeError
+	if !errors.As(err, &typeErr) {
+		return nil
+	}
+	var out []string
+	for _, e := range typeErr.Errors {
+		if strings.Contains(e, "not found in type") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// decodeInputsStrictAs is decodeInputsAs plus the unknown-field check, for
+// configs the OPERATOR authors by hand (server.yaml resources, the aws-kms
+// secrets provider). Core-serialised template inputs deliberately stay on the
+// lenient decodeInputsAs: core's linked AWS /api can predate this plugin (see
+// the ecs-fargate branch above), and failing those would break every deploy on
+// any version skew rather than catching a typo.
+func decodeInputsStrictAs[T any](resourceType string, inputs map[string]*scpluginv1.InputValue, out *T) error {
+	plain := make(map[string]any, len(inputs))
+	for k, v := range inputs {
+		plain[k] = unwrapInputValue(v)
+	}
+	if err := rejectUnknownFields[T](resourceType, plain); err != nil {
+		return err
+	}
+	return decodeInputsAs(inputs, out)
 }
 
 // decodeInputsAs lifts the plugin bus's input map into a typed struct

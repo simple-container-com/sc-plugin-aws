@@ -535,6 +535,18 @@ const (
 	DefaultMaxPercent        = 200
 )
 
+// DefaultDeploymentRollback turns the ECS deployment circuit breaker on for
+// every ecs-fargate service unless the stack opts out with
+// `cloudExtras.rollingUpdate.rollback: false`.
+//
+// Why on by default: with the
+// circuit breaker off — which is what every service got until now — a
+// deployment whose
+// new tasks crash-loop keeps replacing tasks until the ECS deployment timeout,
+// leaving the service degraded with no automatic return to the last known-good
+// task definition. The operator finds out from the alert, not from the deploy.
+const DefaultDeploymentRollback = true
+
 // EcsRollingUpdate is the opt-in `cloudExtras.rollingUpdate` block. Pointer
 // fields keep "unset" distinct from an explicit 0, so `minHealthyPercent: 0`
 // is honoured while an omitted field keeps its default.
@@ -545,6 +557,28 @@ const (
 type EcsRollingUpdate struct {
 	MinHealthyPercent *int `json:"minHealthyPercent,omitempty" yaml:"minHealthyPercent,omitempty"`
 	MaxPercent        *int `json:"maxPercent,omitempty" yaml:"maxPercent,omitempty"`
+
+	// Rollback controls the ECS deployment circuit breaker. nil means the
+	// DefaultDeploymentRollback default (on). `rollback: false` switches the
+	// circuit breaker off entirely, which is the pre-2027-01-02 behaviour —
+	// a failed deployment then stays half-rolled-out until someone notices.
+	//
+	// Turn it off only for a service whose new tasks are EXPECTED to exit
+	// during a deploy (a one-shot migration task, say), where the breaker
+	// would read a normal exit as a failed deployment.
+	Rollback *bool `json:"rollback,omitempty" yaml:"rollback,omitempty"`
+}
+
+// DeploymentRollback reports whether the ECS deployment circuit breaker should
+// be created for this service. Only an explicit
+// `cloudExtras.rollingUpdate.rollback: false` disables it; everything else —
+// no cloudExtras, no rollingUpdate block, or the field omitted — gets the
+// DefaultDeploymentRollback default.
+func (i *EcsFargateInput) DeploymentRollback() bool {
+	if i.CloudExtras == nil || i.CloudExtras.RollingUpdate == nil || i.CloudExtras.RollingUpdate.Rollback == nil {
+		return DefaultDeploymentRollback
+	}
+	return *i.CloudExtras.RollingUpdate.Rollback
 }
 
 // DeploymentPercents resolves the ECS service minimumHealthyPercent and
