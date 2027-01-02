@@ -130,11 +130,33 @@ func compatibilityInput(extras *clouds.CloudExtras, domain string, static bool) 
 		Volumes:          []clouds.EcsFargateVolume{{Name: "data"}}}
 }
 
-// ecsCircuitBreakerKey is the one service property the default-on deployment
-// rollback adds on top of origin/main's graph. The
-// compatibility tests assert its shape and then normalise it away, so the
-// byte-for-byte diff against origin/main stays as strict as it was.
+// ecsCircuitBreakerKey is the one service property the opt-in deployment
+// rollback adds on top of origin/main's graph. It must be ABSENT by default —
+// requireNoEcsCircuitBreaker checks that — and present in exactly this shape
+// when a stack opts in, which normaliseEcsCircuitBreaker asserts before
+// normalising it away so the byte-for-byte diff against origin/main stays as
+// strict as it was.
 const ecsCircuitBreakerKey = "deploymentCircuitBreaker"
+
+// requireNoEcsCircuitBreaker fails if any rendered service carries the circuit
+// breaker. A graph that silently grows the property would change what a failed
+// deploy reports on every existing stack without anyone opting in.
+func requireNoEcsCircuitBreaker(t *testing.T, got map[string]resource.PropertyMap) {
+	t.Helper()
+	var services int
+	for key, props := range got {
+		if !strings.HasPrefix(key, "awsx:ecs:FargateService/") {
+			continue
+		}
+		services++
+		if _, ok := props[ecsCircuitBreakerKey]; ok {
+			t.Fatalf("%s carries %s without the stack opting in — every existing service would be updated on its next deploy", key, ecsCircuitBreakerKey)
+		}
+	}
+	if services != 1 {
+		t.Fatalf("expected one FargateService, got %d", services)
+	}
+}
 
 func normaliseEcsCircuitBreaker(t *testing.T, want, got map[string]resource.PropertyMap) {
 	t.Helper()
@@ -170,7 +192,7 @@ func TestEcsUnchangedConfigMatchesOriginMain(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/domain=%s/static=%t", label, domain, static), func(t *testing.T) {
 					want := renderEcsGraph(t, originMainEcsFargateCluster, compatibilityInput(extras, domain, static))
 					got := renderEcsGraph(t, createEcsFargateCluster, compatibilityInput(extras, domain, static))
-					normaliseEcsCircuitBreaker(t, want, got)
+					requireNoEcsCircuitBreaker(t, got)
 					if !reflect.DeepEqual(want, got) {
 						w, _ := json.MarshalIndent(want, "", "  ")
 						g, _ := json.MarshalIndent(got, "", "  ")
@@ -188,7 +210,7 @@ func TestEcsRollingUpdateOnlyChangesDeploymentPercents(t *testing.T) {
 	extras := &clouds.CloudExtras{RollingUpdate: &clouds.EcsRollingUpdate{MinHealthyPercent: &zero, MaxPercent: &hundred}}
 	want := renderEcsGraph(t, originMainEcsFargateCluster, compatibilityInput(nil, "app.example.com", false))
 	got := renderEcsGraph(t, createEcsFargateCluster, compatibilityInput(extras, "app.example.com", false))
-	normaliseEcsCircuitBreaker(t, want, got)
+	requireNoEcsCircuitBreaker(t, got)
 	var services int
 	for key, props := range got {
 		if !strings.HasPrefix(key, "awsx:ecs:FargateService/") {
@@ -214,60 +236,64 @@ func TestEcsRollingUpdateOnlyChangesDeploymentPercents(t *testing.T) {
 	}
 }
 
-// Default-on: every ecs-fargate service gets the deployment circuit breaker
-// with rollback, without the stack asking for it. It was off on every service
-// before this change, so a deploy whose new
-// tasks crash-loop stayed half-applied until a human intervened.
-func TestEcsRollbackIsOnByDefault(t *testing.T) {
-	for _, extras := range []*clouds.CloudExtras{nil, {}, {RollingUpdate: &clouds.EcsRollingUpdate{}}} {
+// Opt-in only: no spelling of "I did not ask" may produce the circuit breaker.
+// The breaker changes what a FAILED deploy reports, and with the pinned
+// provider it changes it for the worse (api.DefaultDeploymentRollback has the
+// source references), so a stack must say `rollback: true` to get it.
+func TestEcsRollbackIsOffByDefault(t *testing.T) {
+	for _, extras := range []*clouds.CloudExtras{nil, {}, {RollingUpdate: &clouds.EcsRollingUpdate{}}, {RollingUpdate: &clouds.EcsRollingUpdate{Rollback: lo.ToPtr(false)}}} {
 		label, _ := json.Marshal(extras)
 		t.Run(string(label), func(t *testing.T) {
-			var services int
-			for key, props := range renderEcsGraph(t, createEcsFargateCluster, compatibilityInput(extras, "app.example.com", false)) {
-				if !strings.HasPrefix(key, "awsx:ecs:FargateService/") {
-					continue
-				}
-				services++
-				cb, ok := props[ecsCircuitBreakerKey]
-				if !ok || !cb.IsObject() {
-					t.Fatalf("%s has no deployment circuit breaker", key)
-				}
-				if !cb.ObjectValue()["enable"].BoolValue() {
-					t.Errorf("%s circuit breaker not enabled: %v", key, cb)
-				}
-				// enable without rollback only STOPS a failing deployment; it
-				// does not put the previous task definition back.
-				if !cb.ObjectValue()["rollback"].BoolValue() {
-					t.Errorf("%s circuit breaker does not roll back: %v", key, cb)
-				}
-			}
-			if services != 1 {
-				t.Fatalf("expected one FargateService, got %d", services)
-			}
+			requireNoEcsCircuitBreaker(t, renderEcsGraph(t, createEcsFargateCluster, compatibilityInput(extras, "app.example.com", false)))
 		})
 	}
 }
 
-// `rollback: false` must emit NO circuit breaker at all, not `enable: false` —
-// so a stack that opts out keeps a graph byte-identical to origin/main and its
-// next deploy is a genuine no-op on the service resource.
-func TestEcsRollbackOptOutMatchesOriginMain(t *testing.T) {
-	off := false
-	extras := &clouds.CloudExtras{RollingUpdate: &clouds.EcsRollingUpdate{Rollback: &off}}
+// `rollback: true` must add the circuit breaker — enabled AND rolling back,
+// since `enable` alone only STOPS a failing deployment without putting the
+// previous task definition back — and must change nothing else, so the opt-in
+// graph is origin/main's graph plus exactly that one property.
+func TestEcsRollbackOptInAddsOnlyTheCircuitBreaker(t *testing.T) {
+	extras := &clouds.CloudExtras{RollingUpdate: &clouds.EcsRollingUpdate{Rollback: lo.ToPtr(true)}}
 	want := renderEcsGraph(t, originMainEcsFargateCluster, compatibilityInput(nil, "app.example.com", false))
 	got := renderEcsGraph(t, createEcsFargateCluster, compatibilityInput(extras, "app.example.com", false))
-	for key, props := range got {
-		if !strings.HasPrefix(key, "awsx:ecs:FargateService/") {
-			continue
-		}
-		if _, ok := props[ecsCircuitBreakerKey]; ok {
-			t.Fatalf("rollback: false still emits %s on %s — the service would be updated on the next deploy", ecsCircuitBreakerKey, key)
-		}
-	}
+	normaliseEcsCircuitBreaker(t, want, got)
 	if !reflect.DeepEqual(want, got) {
 		w, _ := json.MarshalIndent(want, "", "  ")
 		g, _ := json.MarshalIndent(got, "", "  ")
-		t.Fatalf("rollback opt-out differs from origin/main\nwant %s\ngot %s", w, g)
+		t.Fatalf("rollback opt-in changed more than the circuit breaker\nwant %s\ngot %s", w, g)
+	}
+}
+
+// A stack that opts in has to be told, on every deploy, that the pinned
+// provider reports a rolled-back deployment as a successful one — otherwise the
+// caveat lives only in a source comment nobody reads while watching a pipeline
+// go green. A stack that did NOT opt in must not see the warning at all.
+func TestEcsRollbackOptInWarnsGreenIsNotProof(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		extras *clouds.CloudExtras
+		warn   bool
+	}{
+		{name: "opted in", extras: &clouds.CloudExtras{RollingUpdate: &clouds.EcsRollingUpdate{Rollback: lo.ToPtr(true)}}, warn: true},
+		{name: "default", warn: false},
+		{name: "explicitly off", extras: &clouds.CloudExtras{RollingUpdate: &clouds.EcsRollingUpdate{Rollback: lo.ToPtr(false)}}, warn: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, warns := renderEcsGraphWithLog(t, createEcsFargateCluster, compatibilityInput(tc.extras, "app.example.com", false))
+			var got int
+			for _, w := range warns {
+				if strings.Contains(w, "SUCCESSFUL deploy") {
+					got++
+				}
+			}
+			if tc.warn && got == 0 {
+				t.Fatalf("no circuit breaker caveat warning; warnings were %q", warns)
+			}
+			if !tc.warn && got > 0 {
+				t.Fatalf("unexpected circuit breaker caveat warning: %q", warns)
+			}
+		})
 	}
 }
 

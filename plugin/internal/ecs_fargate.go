@@ -854,13 +854,20 @@ func createEcsFargateCluster(ctx *sdk.Context, stack api.Stack, params pApi.Prov
 			stack.Name, deployParams.Environment)
 	}
 	// nil keeps the resource byte-identical to a pre-circuit-breaker deploy,
-	// which is what `rollback: false` must mean for an existing stack.
+	// which is what the default (no `rollback: true`) must mean for an
+	// existing stack.
 	var deploymentCircuitBreaker ecsV6.ServiceDeploymentCircuitBreakerPtrInput
 	if crInput.DeploymentRollback() {
 		deploymentCircuitBreaker = &ecsV6.ServiceDeploymentCircuitBreakerArgs{
 			Enable:   sdk.Bool(true),
 			Rollback: sdk.Bool(true),
 		}
+		// The pinned provider's service waiter reports a rolled-back deployment
+		// as a successful one (see api.DefaultDeploymentRollback), so say on
+		// every deploy that a green result here is not proof the new revision
+		// is live.
+		params.Log.Warn(ctx.Context(), "stack %q in %q opts in to the ECS deployment circuit breaker (cloudExtras.rollingUpdate.rollback: true): a failed deployment rolls back to the previous task definition, but this provider version reports that rollback as a SUCCESSFUL deploy. After a deploy that must take effect — a secret rotation, say — check the service's running task definition rather than the pipeline's exit code.",
+			stack.Name, deployParams.Environment)
 	}
 	service, err := ecs.NewFargateService(ctx, fmt.Sprintf("%s-service", ecsSimpleClusterName), &ecs.FargateServiceArgs{
 		Cluster:                         cluster.Arn,

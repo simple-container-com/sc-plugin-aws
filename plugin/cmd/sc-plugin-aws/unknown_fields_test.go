@@ -26,9 +26,9 @@ func decodeResource(t *testing.T, typeName string, raw map[string]any) (any, err
 }
 
 // A typo'd key on an operator-authored resource must STOP the deploy and name
-// the key. `accessKeyVersion` has been
-// silently dropped by a plugin that predated the field, so an access key the
-// operator believed rotated was never rotated and nothing said so.
+// the key. `accessKeyVersion` has been silently dropped by a plugin that
+// predated the field, so an access key the operator believed rotated was never
+// rotated and nothing said so.
 func TestDecodeTypedConfig_RejectsUnknownResourceFields(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

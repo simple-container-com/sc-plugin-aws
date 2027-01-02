@@ -900,12 +900,11 @@ var pluginEnvelopeKeys = []string{"type", "url", "projectId", "provision", "cred
 
 // rejectUnknownFields fails when `raw` carries a key that T does not declare.
 //
-// Why: `accessKeyVersion` has been
-// silently dropped by a plugin version that predated the field, so the S3
-// access key the operator believed they had rotated was never rotated — and
-// nothing said so. Every silent drop on an operator-authored config is a
-// setting that looks applied and is not, which is strictly worse than a
-// deploy that stops and names the key.
+// Why: `accessKeyVersion` has been silently dropped by a plugin version that
+// predated the field, so the S3 access key the operator believed they had
+// rotated was never rotated — and nothing said so. Every silent drop on an
+// operator-authored config is a setting that looks applied and is not, which
+// is strictly worse than a deploy that stops and names the key.
 //
 // It VALIDATES only: the caller still decodes with the lenient path, so a
 // bug here can reject a deploy but can never change what a deploy applies.

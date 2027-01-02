@@ -54,18 +54,23 @@ func TestEcsFargateInput_DeploymentPercents(t *testing.T) {
 	}
 }
 
+// The circuit breaker is opt-in: only an explicit `rollback: true` turns it
+// on. Every "unset" spelling must resolve to off, because an accidental
+// default-on would change what a FAILED deploy reports on every existing
+// stack — see api.DefaultDeploymentRollback for why that is the dangerous
+// direction with the pinned provider.
 func TestEcsFargateInput_DeploymentRollback(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		extras *CloudExtras
 		want   bool
 	}{
-		{name: "no cloudExtras rolls back", want: true},
-		{name: "cloudExtras without rollingUpdate rolls back", extras: &CloudExtras{EnableHTTPS: true}, want: true},
-		{name: "empty rollingUpdate rolls back", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{}}, want: true},
-		{name: "percentages alone do not disable rollback", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{MinHealthyPercent: lo.ToPtr(0), MaxPercent: lo.ToPtr(100)}}, want: true},
-		{name: "explicit true", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{Rollback: lo.ToPtr(true)}}, want: true},
-		{name: "explicit false opts out", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{Rollback: lo.ToPtr(false)}}, want: false},
+		{name: "no cloudExtras does not roll back", want: false},
+		{name: "cloudExtras without rollingUpdate does not roll back", extras: &CloudExtras{EnableHTTPS: true}, want: false},
+		{name: "empty rollingUpdate does not roll back", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{}}, want: false},
+		{name: "percentages alone do not enable rollback", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{MinHealthyPercent: lo.ToPtr(0), MaxPercent: lo.ToPtr(100)}}, want: false},
+		{name: "explicit true opts in", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{Rollback: lo.ToPtr(true)}}, want: true},
+		{name: "explicit false", extras: &CloudExtras{RollingUpdate: &EcsRollingUpdate{Rollback: lo.ToPtr(false)}}, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			RegisterTestingT(t)
@@ -113,19 +118,31 @@ func TestToEcsFargateConfig_RollingUpdate(t *testing.T) {
 		Expect(err).To(MatchError(ContainSubstring("cannot make progress")))
 	})
 
-	// The opt-out has to survive the client.yaml → EcsFargateInput conversion,
-	// not just the accessor: `rollback: false` read as nil would silently turn
-	// the circuit breaker back on for the one stack that asked for it off.
-	t.Run("rollback false survives conversion", func(t *testing.T) {
+	// The opt-in has to survive the client.yaml → EcsFargateInput conversion,
+	// not just the accessor: `rollback: true` read as nil would silently leave
+	// the circuit breaker off for the one stack that asked for it on.
+	t.Run("rollback true survives conversion", func(t *testing.T) {
+		RegisterTestingT(t)
+		in, err := convert("cloudExtras:\n  rollingUpdate:\n    rollback: true\n")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(in.CloudExtras.RollingUpdate).ToNot(BeNil())
+		Expect(in.CloudExtras.RollingUpdate.Rollback).To(Equal(lo.ToPtr(true)))
+		Expect(in.DeploymentRollback()).To(BeTrue())
+		// …and it must not move the percentages off their defaults.
+		minHealthy, max, err := in.DeploymentPercents()
+		Expect(err).ToNot(HaveOccurred())
+		Expect([]int{minHealthy, max}).To(Equal([]int{100, 200}))
+	})
+
+	// `rollback: false` still has to decode — it is what a stack that opted in
+	// and then backed out will have written — and it must mean the same as an
+	// omitted field rather than erroring or flipping.
+	t.Run("rollback false decodes and means off", func(t *testing.T) {
 		RegisterTestingT(t)
 		in, err := convert("cloudExtras:\n  rollingUpdate:\n    rollback: false\n")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(in.CloudExtras.RollingUpdate).ToNot(BeNil())
 		Expect(in.CloudExtras.RollingUpdate.Rollback).To(Equal(lo.ToPtr(false)))
 		Expect(in.DeploymentRollback()).To(BeFalse())
-		// …and it must not move the percentages off their defaults.
-		minHealthy, max, err := in.DeploymentPercents()
-		Expect(err).ToNot(HaveOccurred())
-		Expect([]int{minHealthy, max}).To(Equal([]int{100, 200}))
 	})
 }
