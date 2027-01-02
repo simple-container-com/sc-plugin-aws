@@ -150,9 +150,9 @@ func originMainEcsFargateCluster(ctx *sdk.Context, stack api.Stack, params pApi.
 			// is gathered, and the only remaining path is a TURN-TCP-TLS
 			// relay — which routes correctly but is a well-known
 			// SFU-side anti-abuse trigger that silently withholds
-			// returning media on some bridges. Live-caught 2026-10-08
-			// in forge-baas ktalk: a Kontur.Talk JVB forwarded zero
-			// RTP to any Fargate-origin participant until this rule
+			// returning media on some bridges. Live-caught on a
+			// conferencing workload: the SFU forwarded zero RTP to
+			// any Fargate-origin participant until this rule
 			// landed. Opening UDP 0-65535 is standard for Fargate
 			// services; stateful SG tracks the per-flow mapping, so
 			// return-direction UDP is auto-allowed without an ingress
@@ -627,9 +627,8 @@ func originMainEcsFargateCluster(ctx *sdk.Context, stack api.Stack, params pApi.
 	// Net effect: the role ended every deploy with the policy detached, new
 	// tasks failed to start with `AccessDeniedException` on
 	// `secretsmanager:GetSecretValue`, and the running task kept serving
-	// traffic only until its STS credentials expired. Live-caught on
-	// baas-meeting staging after forge-baas added `cloudExtras.awsRoles` for
-	// the first time (2026-10-06; CloudTrail entry at 18:42:48 UTC).
+	// traffic only until its STS credentials expired. Live-caught on a
+	// staging stack the first time it added `cloudExtras.awsRoles`.
 	execPolicyAttachmentName := fmt.Sprintf("%s-p-exec", ecsSimpleClusterName)
 	execPolicyAttachment, err := iam.NewRolePolicyAttachment(ctx, execPolicyAttachmentName, &iam.RolePolicyAttachmentArgs{
 		Role:      taskExecRole.Name,

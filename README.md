@@ -115,8 +115,7 @@ Live end-to-end smokes happen against a staging stack from
 Changing config in the parent stack **must not** replace any AWS
 resource (S3 bucket, RDS instance, ECR repo, Lambda, ECS service,
 CloudTrail trail, …). The migration from in-tree to plugin preserves
-every URN. See
-[`04-no-destroy-invariant.md`](https://github.com/simple-container-com/forge/blob/main/docs/design/2026-10-24/sc-plugin-architecture/04-no-destroy-invariant.md).
+every URN.
 
 ## Component resource naming on `aws-lambda`
 
@@ -424,10 +423,10 @@ resources:
             account: "${auth:aws.projectId}"
             region: eu-central-1         # SES region; defaults to the credentials' region
             identities:                  # verified domains / addresses, or full identity ARNs
-              - innmind.com
+              - example.com
             # configurationSet: mautic   # optional; also allowed in the policy
             # fromAddresses:             # optional ses:FromAddress allowlist
-            #   - "*@innmind.com"
+            #   - "*@example.com"
 ```
 
 | Config | Required | Meaning |
@@ -457,11 +456,11 @@ algorithm.
 A consuming stack reads them through `uses:` exactly like an `s3-bucket`:
 
 ```yaml
-# .sc/stacks/mautic-innmind/client.yaml
+# .sc/stacks/mautic-example/client.yaml
 stacks:
   prod:
     type: cloud-compose
-    parent: alphamind-co/alphamind-co
+    parent: myorg/myorg
     config:
       uses: [mautic-ses]
       env:
@@ -534,15 +533,15 @@ resources:
             region: eu-central-1
             # events: [BOUNCE, COMPLAINT]     # default
             httpsEndpoints:
-              - https://mautic.alphamind.co/mailer/callback
+              - https://mautic.example.com/mailer/callback
         mautic-ses:
           type: aws-ses-smtp-user
           config:
             credentials: "${auth:aws}"
             account: "${auth:aws.projectId}"
             region: eu-central-1
-            identities: [innmind.com]
-            fromAddresses: ["*@innmind.com"]
+            identities: [example.com]
+            fromAddresses: ["*@example.com"]
             configurationSet: mautic-ses-events--prod   # <resource name>--<env> of the set above
             apiAccess: true
 ```
@@ -560,11 +559,11 @@ The parent stack exports `<name>--<env>-ses-configuration-set`,
 stack reads them through `uses:`:
 
 ```yaml
-# .sc/stacks/mautic-innmind/client.yaml
+# .sc/stacks/mautic-example/client.yaml
 stacks:
   prod:
     type: cloud-compose
-    parent: alphamind-co/alphamind-co
+    parent: myorg/myorg
     config:
       uses: [mautic-ses, mautic-ses-events]
       env:

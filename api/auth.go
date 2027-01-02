@@ -94,8 +94,8 @@ func (sa *StateStorageConfig) IsProvisionEnabled() bool {
 // registers each as a typeToken). Without this override, the lookup
 // falls through with "could not find init state storage function for
 // provider \"aws\"" and no AWS_* env is exported, which breaks the
-// Pulumi backend open with "Invalid region" (live-caught on
-// forge-notifier staging redeploy 2026-10-30).
+// Pulumi backend open with "Invalid region" (live-caught on a
+// staging redeploy).
 func (sa *StateStorageConfig) ProviderType() string {
 	return StateStorageTypeS3Bucket
 }

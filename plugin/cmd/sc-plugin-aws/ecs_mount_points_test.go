@@ -17,7 +17,7 @@ import (
 	awsApi "github.com/simple-container-com/sc-plugin-aws/api"
 )
 
-// Regression for alphamind-blog's ECS deploy failing with
+// Regression for an ECS deploy failing with
 // `ClientException: Unknown volume` (empty name): EcsFargateMountPoint had no json/yaml
 // tags, core JSON-encoded it as {"ContainerPath":..,"SourceVolume":..} and the
 // plugin's yaml decode looked for lowercased keys, so every mount point

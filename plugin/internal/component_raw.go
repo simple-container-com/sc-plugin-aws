@@ -23,8 +23,8 @@ import (
 //   - "image"        — string (pre-built ref) OR map{dockerfile, context, build.args}.
 //     String form sets Image.Name only (pulumi-docker treats the name as the
 //     tag reference). Map form becomes a full ContainerImage with its build
-//     block — this is the fleet-canonical shape every forge-* service uses to
-//     trigger SC's image-build-and-push to ECR at deploy time.
+//     block — this is the canonical shape a service uses to trigger SC's
+//     image-build-and-push to ECR at deploy time.
 //   - "env"          — map[string]string merged into cfg.Env (component values
 //     win on key collision; operator's template-declared env entries are
 //     otherwise preserved).
@@ -232,8 +232,8 @@ func applyComponentRawToSingleImage(cfg *api.StackConfigSingleImage, raw map[str
 	// otherwise the component's value fills the slot. The default-128MB
 	// Lambda shape without this overlay (`lambdaSizeMb` in aws_lambda.go:297)
 	// OOMs any backup component running mongodump in-process on a real DB
-	// (requestId 06a3aa57 on backup.simple-forge.com, forge-notifier
-	// adoption 2026-11-18): the plugin accepted the component's
+	// (live-caught the first time a backup component adopted it): the
+	// plugin accepted the component's
 	// `maxMemory: 2048` into its allowlist but the overlay never wired it
 	// through to cfg.MaxMemory, so the Lambda deployed at 128MB regardless.
 	if cfg.MaxMemory == nil {

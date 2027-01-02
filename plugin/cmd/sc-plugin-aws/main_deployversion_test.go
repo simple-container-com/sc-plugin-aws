@@ -20,7 +20,7 @@ import (
 //
 // so leaving it unset silently baked the literal string "latest" into
 // any binary built with `-ldflags "-X main.version=${VERSION}"`.
-// Live-caught on forge-storage, whose /healthz reported "latest" while
+// Live-caught on a service whose /healthz reported "latest" while
 // the same run logged `Deploy version: 2026.11.19-fecb8f8`.
 //
 // The empty case matters just as much: against an older SC core the

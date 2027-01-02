@@ -7,9 +7,8 @@
 // server.yaml, so that SC core can register the config decoders +
 // template converters without pulling in pulumi-aws / pulumi-awsx.
 //
-// Extracted from pkg/clouds/aws in api as part of Phase 3+ per
-// forge/docs/design/2026-10-24/sc-plugin-architecture/
-// 07-plugin-first-for-new-clouds.md §8.
+// Extracted from pkg/clouds/aws in api as part of the plugin-first
+// migration for new clouds.
 package aws
 
 import (

@@ -20,9 +20,8 @@ type StaticSiteInput struct {
 	// JSON marshal drops the `Site` subtree because `Site` is a NAMED
 	// field with `json:",inline"` (trap 6 of the plugin extraction
 	// playbook). Plugins that read `cfg.Site.X` directly off the wire
-	// find X empty — live-caught 2026-11-02 on landing's forge-landing
-	// deploy run 41409219496 after the SC CLI image floated to a
-	// newer release and masked a latent defect.
+	// find X empty — live-caught on a static-site deploy after the SC
+	// CLI image floated to a newer release and masked a latent defect.
 	//
 	// `ToStaticSiteConfig` populates these; the driver reads them with
 	// a Site.* fallback via the EffectiveX accessors below. Clients
@@ -112,8 +111,7 @@ func ToStaticSiteConfig(tpl any, stackDir, stackName string, stackCfg *api.Stack
 	// Populate top-level mirrors so trap 6 (SC-core JSON marshal drops the
 	// named `Site` field with `json:",inline"`) does not leave the plugin
 	// side reading cfg.Site.X as empty. See the StaticSiteInput doc for
-	// context and landing deploy run 41409219496 (2026-11-02) for the
-	// live-caught failure.
+	// context and a static-site deploy for the live-caught failure.
 	provisionWww := stackCfg.Site.ProvisionWwwDomain
 	res := &StaticSiteInput{
 		TemplateConfig:         *templateCfg,

@@ -28,8 +28,8 @@ import (
 	awsApi "github.com/simple-container-com/sc-plugin-aws/api"
 )
 
-// Regression for the 2026-12-08 base-stack provision (alphamind-co/devops
-// runs 48068860440, 48067985310): Provision deferred peer.Close() AFTER
+// Regression for a base-stack provision: Provision deferred
+// peer.Close() AFTER
 // runtime.Settle, so — defers being LIFO — the PeerClient closed before
 // Settle drained the s3-bucket's registrar ApplyTs. The cloudflare
 // PeerInvokes still in flight were canceled ("context canceled" in the

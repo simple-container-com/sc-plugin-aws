@@ -170,8 +170,7 @@ func (r *scCoreRegistrar) ProvisionRecords(_ *sdk.Context, _ pApi.ProvisionParam
 // Mirror the ApplyT shape used for `ProvisionDomainForEndpoint` so the
 // resolved hostname reaches the registrar plugin at continuation time
 // instead of empty-string at Provision time. Dropping to `record.Value`
-// produced a `CNAME → ""` on every ecs-fargate / static-site deploy
-// (ecs-fargate: run 41109940459, both forge-baas stacks, 2026-10-30).
+// produced a `CNAME → ""` on every ecs-fargate / static-site deploy.
 //
 // `record.Value` is folded in as a fallback — if a future call site
 // hands us a plain string record from server.yaml it still routes
@@ -277,10 +276,10 @@ func (r *scCoreRegistrar) ProvisionDomainForEndpoint(ctx *sdk.Context, stack api
 	// and Pulumi's SDK drops it. The PeerInvoke RPC that registers the
 	// cloudflare record then never fires, and the deploy reads green with
 	// no DNS record created.
-	// Live-caught 2026-11-01 on forge-notifier staging deploy run
-	// 41339900839: Lambda env gained MONGO_USER/MONGO_PASSWORD correctly
-	// (incoming compute-env-var pool fix in aws#8) but the CNAME +
-	// workerScript never re-created despite stackConfig.Domain set and
+	// Live-caught on a staging deploy: Lambda env gained
+	// MONGO_USER/MONGO_PASSWORD correctly (incoming compute-env-var pool
+	// fix in aws#8) but the CNAME + workerScript never re-created
+	// despite stackConfig.Domain set and
 	// params.Registrar non-nil.
 	// Export key is unique per (stack, endpoint) so a stack with multiple
 	// domains doesn't collide.
@@ -302,8 +301,8 @@ func (r *scCoreRegistrar) ProvisionDomainForEndpoint(ctx *sdk.Context, stack api
 //
 // and every AWS stack that calls `params.Registrar.NewRecord`
 // (any `aws-lambda` / `ecs-fargate` / `aws-static-website` with a
-// `domain:`) fails to provision. Live-caught on forge-baas 2026-10-30
-// (run 41106953898), both `baas-meeting` and `browse`.
+// `domain:`) fails to provision. Live-caught on real deploys, on every
+// service in the stack at once.
 //
 // The aws plugin's own `Provision` already received these fields on
 // its request header; forwarding them is the one-line fix.
