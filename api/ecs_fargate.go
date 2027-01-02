@@ -535,6 +535,37 @@ const (
 	DefaultMaxPercent        = 200
 )
 
+// DefaultDeploymentRollback leaves the ECS deployment circuit breaker OFF
+// unless the stack opts in with `cloudExtras.rollingUpdate.rollback: true`.
+//
+// Why the breaker helps: with it off, a deployment whose new tasks crash-loop
+// keeps replacing tasks until the ECS deployment timeout, leaving the service
+// degraded with no automatic return to the last known-good task definition.
+// The operator finds out from the alert, not from the deploy.
+//
+// Why it is nevertheless off by default: the breaker changes what a FAILED
+// deploy looks like, and with this provider version it changes it for the
+// worse. `plugin/go.mod` pins pulumi-aws v6.83.4, whose `upstream` submodule
+// is terraform-provider-aws at f7a3b98d (the 5.100.0 development line). There,
+// an ECS service wait — which this plugin asks for by setting
+// `ContinueBeforeSteadyState: false` — resolves to `waitServiceStable`, and
+// `statusServiceWaitForStable` calls a service stable on exactly three
+// conditions: status ACTIVE, one deployment, and desiredCount ==
+// runningCount. It never compares the service's running task definition with
+// the one that was just deployed, and it never reads the deployment's
+// rolloutState. A breaker rollback ends in precisely that shape — one
+// deployment, converged, running the PREVIOUS task definition — so the apply
+// succeeds and CI reports the deploy green while the old revision serves
+// traffic. For a secret rotation that is the worst possible outcome: the
+// pipeline says the new value is live and it is not.
+//
+// Turning the breaker on by default would therefore trade a loud degraded
+// service for a silent stale one. Until the plugin itself compares the
+// service's running task definition against the one it deployed and fails on a
+// mismatch, the breaker stays opt-in, so that the stacks which take it are the
+// ones whose operators know a green deploy there needs a second look.
+const DefaultDeploymentRollback = false
+
 // EcsRollingUpdate is the opt-in `cloudExtras.rollingUpdate` block. Pointer
 // fields keep "unset" distinct from an explicit 0, so `minHealthyPercent: 0`
 // is honoured while an omitted field keeps its default.
@@ -545,6 +576,35 @@ const (
 type EcsRollingUpdate struct {
 	MinHealthyPercent *int `json:"minHealthyPercent,omitempty" yaml:"minHealthyPercent,omitempty"`
 	MaxPercent        *int `json:"maxPercent,omitempty" yaml:"maxPercent,omitempty"`
+
+	// Rollback controls the ECS deployment circuit breaker. nil means the
+	// DefaultDeploymentRollback default (off), which is the behaviour before
+	// this option existed: a failed deployment stays half-rolled-out until
+	// someone notices.
+	//
+	// `rollback: true` asks ECS to return the service to its last known-good
+	// task definition when a deployment fails. Read DefaultDeploymentRollback
+	// before setting it: with the pinned provider version, the rollback itself
+	// is not reported — the deploy finishes GREEN with the previous revision
+	// running, so a stack that opts in must verify what is live rather than
+	// trust the pipeline's exit code.
+	//
+	// Leave it off for a service whose new tasks are EXPECTED to exit during a
+	// deploy (a one-shot migration task, say), where the breaker would read a
+	// normal exit as a failed deployment.
+	Rollback *bool `json:"rollback,omitempty" yaml:"rollback,omitempty"`
+}
+
+// DeploymentRollback reports whether the ECS deployment circuit breaker should
+// be created for this service. Only an explicit
+// `cloudExtras.rollingUpdate.rollback: true` enables it; everything else —
+// no cloudExtras, no rollingUpdate block, or the field omitted — gets the
+// DefaultDeploymentRollback default.
+func (i *EcsFargateInput) DeploymentRollback() bool {
+	if i.CloudExtras == nil || i.CloudExtras.RollingUpdate == nil || i.CloudExtras.RollingUpdate.Rollback == nil {
+		return DefaultDeploymentRollback
+	}
+	return *i.CloudExtras.RollingUpdate.Rollback
 }
 
 // DeploymentPercents resolves the ECS service minimumHealthyPercent and

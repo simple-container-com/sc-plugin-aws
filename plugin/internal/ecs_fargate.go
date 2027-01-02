@@ -844,12 +844,38 @@ func createEcsFargateCluster(ctx *sdk.Context, stack api.Stack, params pApi.Prov
 	if err != nil {
 		return errors.Wrapf(err, "invalid rolling update for stack %q in %q", stack.Name, deployParams.Environment)
 	}
+	if deployMinHealthyPercent == 0 {
+		// Legitimate for a single-task service holding an exclusive lock, but it
+		// means ECS stops the old task BEFORE starting the new one: the service
+		// is fully down for the length of the task start + health check, and a
+		// new task that fails to start leaves it down. Say so on every deploy
+		// rather than only in docs.
+		params.Log.Warn(ctx.Context(), "stack %q in %q deploys with minimumHealthyPercent 0: the service will be fully DOWN between stopping the old task and the new one passing its health check. Set cloudExtras.rollingUpdate.minHealthyPercent to 50 or 100 unless this service needs an exclusive lock.",
+			stack.Name, deployParams.Environment)
+	}
+	// nil keeps the resource byte-identical to a pre-circuit-breaker deploy,
+	// which is what the default (no `rollback: true`) must mean for an
+	// existing stack.
+	var deploymentCircuitBreaker ecsV6.ServiceDeploymentCircuitBreakerPtrInput
+	if crInput.DeploymentRollback() {
+		deploymentCircuitBreaker = &ecsV6.ServiceDeploymentCircuitBreakerArgs{
+			Enable:   sdk.Bool(true),
+			Rollback: sdk.Bool(true),
+		}
+		// The pinned provider's service waiter reports a rolled-back deployment
+		// as a successful one (see api.DefaultDeploymentRollback), so say on
+		// every deploy that a green result here is not proof the new revision
+		// is live.
+		params.Log.Warn(ctx.Context(), "stack %q in %q opts in to the ECS deployment circuit breaker (cloudExtras.rollingUpdate.rollback: true): a failed deployment rolls back to the previous task definition, but this provider version reports that rollback as a SUCCESSFUL deploy. After a deploy that must take effect — a secret rotation, say — check the service's running task definition rather than the pipeline's exit code.",
+			stack.Name, deployParams.Environment)
+	}
 	service, err := ecs.NewFargateService(ctx, fmt.Sprintf("%s-service", ecsSimpleClusterName), &ecs.FargateServiceArgs{
 		Cluster:                         cluster.Arn,
 		Name:                            sdk.String(ecsServiceName),
 		DesiredCount:                    sdk.Int(lo.If(crInput.Scale.Min == 0, 1).Else(crInput.Scale.Min)),
 		DeploymentMaximumPercent:        sdk.IntPtr(deployMaxPercent),
 		DeploymentMinimumHealthyPercent: sdk.IntPtr(deployMinHealthyPercent),
+		DeploymentCircuitBreaker:        deploymentCircuitBreaker,
 		ContinueBeforeSteadyState:       sdk.BoolPtr(false),
 		TaskDefinitionArgs: &ecs.FargateServiceTaskDefinitionArgs{
 			Family: sdk.String(fmt.Sprintf("%s-%s", stack.Name, deployParams.Environment)),
