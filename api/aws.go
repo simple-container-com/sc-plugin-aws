@@ -35,23 +35,43 @@ type CloudExtras struct {
 	// A missing service inherits all stack/context secrets; an empty list gets none.
 	ContainerSecrets map[string][]string `json:"containerSecrets,omitempty" yaml:"containerSecrets,omitempty"`
 
-	// All hardening flags default to false to preserve existing stacks.
+	// The remaining hardening flags default to false to preserve existing
+	// stacks.
 	//
-	// LeastPrivilegeRoles applies to both compute templates:
+	// LeastPrivilegeRoles applies to the ecs-fargate template: a separate
+	// task role for the application, and the execution policy's
+	// secretsmanager access scoped to the stack's own secret ARNs.
 	//
-	//   - ecs-fargate: a separate task role for the application, and the
-	//     execution policy's secretsmanager access scoped to the stack's own
-	//     secret ARNs.
-	//   - aws-lambda: the execution role's secretsmanager access scoped the
-	//     same way. WITHOUT it the role holds GetSecretValue on "*", so the
-	//     function can read every secret in the AWS account, not just its
-	//     own — turn it on unless the service reads secrets it did not
-	//     declare through `${secret:…}`.
+	// It USED to gate the same scoping on aws-lambda. It no longer does:
+	// since 2027-01-02 the lambda execution policy is scoped
+	// unconditionally (incident 2027-01-01 — an opt-in flag left 21
+	// wildcard policies live in the account, and each one came back on
+	// that stack's next deploy). The field is still accepted on a lambda
+	// stack, and still means something there indirectly — it is the
+	// ecs-fargate setting a cloud-compose stack shares — but it has no
+	// further effect on the lambda policy. See WildcardLambdaPolicy for
+	// the way back.
 	LeastPrivilegeRoles             bool `json:"leastPrivilegeRoles,omitempty" yaml:"leastPrivilegeRoles,omitempty"`
 	RestrictTaskIngress             bool `json:"restrictTaskIngress,omitempty" yaml:"restrictTaskIngress,omitempty"`
 	NlbSecurityGroups               bool `json:"nlbSecurityGroups,omitempty" yaml:"nlbSecurityGroups,omitempty"`
 	EnableHTTPS                     bool `json:"enableHTTPS,omitempty" yaml:"enableHTTPS,omitempty"`
 	DisablePublicIPWithStaticEgress bool `json:"disablePublicIPWithStaticEgress,omitempty" yaml:"disablePublicIPWithStaticEgress,omitempty"`
+
+	// WildcardLambdaPolicy is the break-glass opt-OUT of the scoped
+	// aws-lambda execution policy: it restores the pre-2027-01-02 document,
+	// which grants `secretsmanager:*` and `logs:*` on `"*"` — every secret
+	// and every log group in the AWS account.
+	//
+	// The only legitimate reason to set it is a service that reads a secret
+	// it did NOT declare through `${secret:…}` (so the secret is not one of
+	// this stack's, and its ARN is not in the policy) and that cannot be
+	// fixed in the same change. The narrower fix is to name the specific
+	// action in AwsRoles, which also stays on `"*"` but is at least visible
+	// in the descriptor as a deliberate widening; prefer that.
+	//
+	// Setting this logs a warning on every deploy, on purpose. A stack that
+	// carries it is a finding, not a configuration.
+	WildcardLambdaPolicy bool `json:"wildcardLambdaPolicy,omitempty" yaml:"wildcardLambdaPolicy,omitempty"`
 
 	AwsRoles          []string          `json:"awsRoles" yaml:"awsRoles"`
 	LambdaSchedule    *LambdaSchedule   `json:"lambdaSchedule,omitempty" yaml:"lambdaSchedule,omitempty"`   // e.g. for lambda functions to be triggered on schedule
