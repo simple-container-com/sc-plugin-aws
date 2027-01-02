@@ -44,9 +44,9 @@ type CloudExtras struct {
 	//
 	// It USED to gate the same scoping on aws-lambda. It no longer does:
 	// since 2027-01-02 the lambda execution policy is scoped
-	// unconditionally (incident 2027-01-01 — an opt-in flag left 21
-	// wildcard policies live in the account, and each one came back on
-	// that stack's next deploy). The field is still accepted on a lambda
+	// unconditionally (an opt-in flag leaves every existing wildcard policy
+	// live, and each one comes back on that stack's next deploy). The field
+	// is still accepted on a lambda
 	// stack, and still means something there indirectly — it is the
 	// ecs-fargate setting a cloud-compose stack shares — but it has no
 	// further effect on the lambda policy. See WildcardLambdaPolicy for

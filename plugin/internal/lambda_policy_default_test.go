@@ -16,7 +16,7 @@ import (
 // Source lints over the aws-lambda template itself.
 //
 // lambda_iam_test.go pins what the policy BUILDERS produce. These pin that the
-// template actually reaches them — the two ways the 2027-01-01 incident could
+// template actually reaches them — the two ways an account-wide grant could
 // come back that no test of a pure function can see:
 //
 //   - the wildcard document becoming the default again, by re-gating the
@@ -93,15 +93,15 @@ func TestLambdaTemplateAuthorsNoPolicyDocument(t *testing.T) {
 }
 
 // The scoped policy must not be gated on cloudExtras.leastPrivilegeRoles
-// again. That is not a style preference: an opt-in left 21 wildcard policies
-// live in account 645119433725, each one due to be rewritten back to "*" by
+// again. That is not a style preference: an opt-in leaves every wildcard
+// policy already out there live, each one due to be rewritten back to "*" by
 // its stack's next deploy. WildcardLambdaPolicy is the one permitted branch,
 // and it goes the other way — you opt OUT, loudly.
 func TestLambdaPolicyIsNotGatedOnAnOptInFlag(t *testing.T) {
 	_, _, src := lambdaTemplateSource(t)
 
 	if strings.Contains(src, "LeastPrivilegeRoles") {
-		t.Errorf("%s reads LeastPrivilegeRoles again — the lambda policy must be scoped with no flag set (incident 2027-01-01)",
+		t.Errorf("%s reads LeastPrivilegeRoles again — the lambda policy must be scoped with no flag set",
 			lambdaTemplateFile)
 	}
 	if !strings.Contains(src, "WildcardLambdaPolicy") {

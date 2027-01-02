@@ -59,7 +59,7 @@ func lambdaPolicyDoc(t *testing.T, policy string) []struct {
 
 // The whole point of the change: secretsmanager must name the stack's own
 // secret ARNs, never "*". A regression here re-grants every lambda in the
-// account read access to every secret in it (incident 2027-01-01).
+// account read access to every secret in it.
 func TestLambdaExtraPolicySecretsAreStackScoped(t *testing.T) {
 	scope := lambdaTestScope()
 
