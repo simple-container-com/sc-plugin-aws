@@ -22,7 +22,7 @@ import (
 //
 // The plugin bus's `decodeInputsAs` marshals the inputs map to YAML then
 // unmarshals into a typed struct — the ecs-fargate config decoded through
-// this path for the first time when forge-baas moved onto sc-plugin-aws.
+// this path for the first time when a service moved onto sc-plugin-aws.
 // yaml.v3 rejects a struct that has two fields tagged with the same key,
 // and `EcsFargateConfig` carried BOTH an explicit `api.Credentials` embed
 // AND an `AccountConfig` embed whose own transitive embed also exposes

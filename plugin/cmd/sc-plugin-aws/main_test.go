@@ -167,8 +167,7 @@ func requestInputs(t *testing.T, cfg any) map[string]*scpluginv1.InputValue {
 	return encode(raw).GetMapValue().GetFields()
 }
 
-// Regression: aws-static-website on landing's forge-landing--staging
-// deploy 2026-11-09 failed s3.NewBucket with
+// Regression: an aws-static-website deploy failed s3.NewBucket with
 // `resource name argument (for URN creation) cannot be empty` because
 // ConvertStackConfig yaml-round-tripped a JSON-encoded StackConfigStatic
 // whose Site field is tagged `json:",inline" yaml:",inline"`.

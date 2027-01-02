@@ -35,8 +35,7 @@ type LambdaOutput struct {
 // constant (rather than imported) to avoid a hard dependency on
 // a specific SC core minor release; a value drift between the two
 // is a build-time catch because both are referenced by string in
-// the same deploy binary and would mis-match loudly. See
-// forge/docs/design/2026-11-17/component-parent-dns-wiring/.
+// the same deploy binary and would mis-match loudly.
 const componentEndpointURLKey = "_endpoint_url"
 
 func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params pApi.ProvisionParams) (*api.ResourceOutput, error) {
@@ -101,7 +100,7 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 	// first and loudest:
 	//
 	//	error: Duplicate resource URN
-	//	'urn:pulumi:infra::forge::aws:ecr/repository:Repository::infra-infra'
+	//	'urn:pulumi:infra::my-parent::aws:ecr/repository:Repository::infra-infra'
 	//
 	// and, had it got past that, silently on the
 	// `<stack>-<env>-function-url` export (a map set, so last writer
@@ -109,9 +108,9 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 	// Component's `ingress.hostname` at. Two Components would have
 	// fought over one DNS target with no error at all.
 	//
-	// Live-caught 2026-11-19 declaring `my-observatory` alongside the
-	// already-deployed `my-backup` on forge/infra (forge run
-	// 44463662474). The ecs-fargate path already scopes per container
+	// Live-caught declaring `my-observatory` alongside the
+	// already-deployed `my-backup` on a parent stack. The ecs-fargate
+	// path already scopes per container
 	// (`stack.Name + "/" + container.Name`); this brings the lambda
 	// path to the same footing.
 	componentName := lambdaComponentName(input)
@@ -122,8 +121,8 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 		// matches by name — so the plan would be an independent create
 		// plus an independent DELETE of each live resource. SC core's
 		// own destructive-rename guard refuses that plan, correctly
-		// (forge run 44466834062 listed 14 resources, including the
-		// live Lambda serving backup.simple-forge.com).
+		// (the refused plan listed 14 resources, including the live
+		// Lambda serving the deployed endpoint).
 		//
 		// So the FIRST Component on a stack keeps its names by
 		// declaring this, and every later one gets scoped names and
@@ -662,8 +661,7 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 		// and calls ProvisionDomainForEndpoint itself (template plugin
 		// stays cloud-blind of the registrar). Published unconditionally
 		// — a client-stack deploy (non-Component) just has an extra
-		// export the compute processor ignores. See
-		// forge/docs/design/2026-11-17/component-parent-dns-wiring/.
+		// export the compute processor ignores.
 		ctx.Export(componentEndpointURLKey, apiGw.ApiEndpoint)
 		if stackConfig.Domain != "" {
 			_, err := provisionDNSForLambda(ctx, stack, params, lambdaName, stackConfig.Domain, apiGw.ApiEndpoint)
@@ -703,8 +701,8 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 		//	ResourceConflictException: The function could not be updated
 		//	due to a concurrent update operation.
 		//
-		// Live-caught 2026-11-19 provisioning the second Component on
-		// forge/infra (forge run 44472020656). It is a race, so it had
+		// Live-caught provisioning the second Component on a parent
+		// stack. It is a race, so it had
 		// been passing by luck: three AddPermission calls fired at once
 		// against a function created moments earlier. Chaining them
 		// costs two sequential API calls on first create and nothing
@@ -786,8 +784,7 @@ func provisionDNSForLambda(ctx *sdk.Context, stack api.Stack, params pApi.Provis
 	// strip) sees params.Registrar nil because the Registrar is a
 	// Pulumi-native object that cannot cross the plugin bus. Refuse
 	// with a clear diagnostic rather than nil-deref at line 548.
-	// Live-caught 2026-11-17 on backup-smoke-tier4 provision-preview
-	// run 44114692253.
+	// Live-caught on a provision-preview.
 	if params.Registrar == nil {
 		return nil, errors.New(
 			"params.Registrar is nil in sc-plugin-aws (plugin-dispatched " +
@@ -795,8 +792,7 @@ func provisionDNSForLambda(ctx *sdk.Context, stack api.Stack, params pApi.Provis
 				"If this is a Component resource with ingress.hostname, " +
 				"ensure SC core is recent enough to strip ingress.hostname " +
 				"before dispatch and wire DNS itself via " +
-				"ComponentEndpointURLKey; see " +
-				"forge/docs/design/2026-11-17/component-parent-dns-wiring/",
+				"ComponentEndpointURLKey",
 		)
 	}
 	// the lambda function URL is a full URL, the registrar wants a bare hostname

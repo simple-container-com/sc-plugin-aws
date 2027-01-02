@@ -25,8 +25,8 @@ type EcsFargateConfig struct {
 	// produced two struct fields with the yaml tag "credentials",
 	// which yaml.v3's decoder rejects as `duplicated key 'credentials'`
 	// — fatal panic in `decodeInputsAs` on the plugin bus the first
-	// time an ecs-fargate stack decodes through it (fleet-wide outage
-	// 2026-10-30, forge-baas `baas-meeting`/`browse` builds). The
+	// time an ecs-fargate stack decodes through it (a fleet-wide outage
+	// across every service deployed this way). The
 	// in-tree deploy path never stressed this because it didn't
 	// yaml-round-trip the struct the same way; the plugin bus does.
 	AccountConfig      `json:",inline" yaml:",inline"`

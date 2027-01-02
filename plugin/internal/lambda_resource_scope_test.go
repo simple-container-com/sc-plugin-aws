@@ -25,11 +25,11 @@ func TestLambdaResourceScope_ClientStackIsUnprefixed(t *testing.T) {
 	Ω(lambdaResourceScope("infra", "")).To(Equal("infra"))
 }
 
-// TestLambdaResourceScope_ComponentsAreDistinct pins the fix for forge run
-// 44463662474: declaring a second Component on a parent stack failed with
+// TestLambdaResourceScope_ComponentsAreDistinct pins the fix for a live
+// failure: declaring a second Component on a parent stack failed with
 //
 //	error: Duplicate resource URN
-//	'urn:pulumi:infra::forge::aws:ecr/repository:Repository::infra-infra'
+//	'urn:pulumi:infra::my-parent::aws:ecr/repository:Repository::infra-infra'
 //
 // because every name derived from the stack name alone. Two Components on one
 // parent stack must produce two disjoint name sets.

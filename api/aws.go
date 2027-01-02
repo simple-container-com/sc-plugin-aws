@@ -120,9 +120,8 @@ type CloudExtras struct {
 	SecurityGroup    *SecurityGroup   `json:"securityGroup,omitempty" yaml:"securityGroup,omitempty"`
 	LoadBalancerType LoadBalancerType `json:"loadBalancerType,omitempty" yaml:"loadBalancerType,omitempty"` // default: alb
 
-	// SecretsBundle — opt-in secrets consolidation (design 2026-10-17,
-	// `forge/docs/design/2026-10-17/sc-secrets-bundle-mode/`). When
-	// non-nil, SC renders ONE AWS Secrets Manager secret per service
+	// SecretsBundle — opt-in secrets consolidation. When non-nil, SC
+	// renders ONE AWS Secrets Manager secret per service
 	// with a JSON payload of `{envName:string → value:string}` plus ONE
 	// env var `FORGE_SECRETS_BUNDLE_ARN` pointing at it, instead of N
 	// per-key secrets each occupying a Lambda env slot. nil = legacy

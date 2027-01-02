@@ -14,8 +14,8 @@ import (
 	awsApi "github.com/simple-container-com/sc-plugin-aws/api"
 )
 
-// TestProvisionCollectorIncomingEnvVars locks in the invariant live-caught
-// 2026-11-01 on forge-notifier run 41336224941: ProvisionRequest.compute_env_vars
+// TestProvisionCollectorIncomingEnvVars locks in a live-caught invariant:
+// ProvisionRequest.compute_env_vars
 // MUST be exposed via EnvVariables() + SecretEnvVariables() for ALL cfg
 // types — Lambda, ECS, static-site, bucket. Pre-fix, the collector only
 // extracted the SECRET subset for ECS stacks that also had a non-empty

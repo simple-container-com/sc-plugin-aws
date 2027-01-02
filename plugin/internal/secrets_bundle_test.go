@@ -87,11 +87,11 @@ func TestBuildBundlePayload_SerialisesStably(t *testing.T) {
 // version, which is a different field that changes on every deploy.
 //
 // Dormant only because the deploy version never reached a plugin (the
-// bus carried no version field until api#640). The moment it did,
-// forge-conductor's deploy failed:
+// bus carried no version field until api#640). The moment it did, the
+// first service to use a bundle failed its deploy:
 //
 //	destructive delete by rename: preview would DELETE 1 live resource(s)
-//	  …Secret::forge-conductor--staging--bundle----secrets would be DELETED;
+//	  …Secret::my-service--staging--bundle----secrets would be DELETED;
 //	  the plan creates …--bundle----secrets2026.11.19-713bb2e instead
 //
 // Pulumi matches by name, so that is an independent create plus a

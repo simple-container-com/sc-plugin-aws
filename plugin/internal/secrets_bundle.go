@@ -125,8 +125,8 @@ func createSecretsBundle(
 		// every deploy — and Pulumi matches by name, so each deploy
 		// planned an independent create plus a DELETE of the live
 		// secret. SC core's destructive-rename guard refused it, which
-		// is how it surfaced: forge-conductor's deploy, the first
-		// service to use the bundle after the version fix landed.
+		// is how it surfaced: the deploy of the first service to use
+		// the bundle after the version fix landed.
 		//
 		// Left as-is it would have churned one new AWS secret per
 		// deploy, forever, on every service using a bundle.

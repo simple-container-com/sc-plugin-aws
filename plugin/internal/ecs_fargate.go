@@ -316,9 +316,9 @@ func createEcsFargateCluster(ctx *sdk.Context, stack api.Stack, params pApi.Prov
 			// is gathered, and the only remaining path is a TURN-TCP-TLS
 			// relay — which routes correctly but is a well-known
 			// SFU-side anti-abuse trigger that silently withholds
-			// returning media on some bridges. Live-caught 2026-10-08
-			// in forge-baas ktalk: a Kontur.Talk JVB forwarded zero
-			// RTP to any Fargate-origin participant until this rule
+			// returning media on some bridges. Live-caught on a
+			// conferencing workload: the SFU forwarded zero RTP to
+			// any Fargate-origin participant until this rule
 			// landed. Opening UDP 0-65535 is standard for Fargate
 			// services; stateful SG tracks the per-flow mapping, so
 			// return-direction UDP is auto-allowed without an ingress

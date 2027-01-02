@@ -2,9 +2,8 @@
 // Copyright (c) Simple Container
 
 // sc-plugin-aws is the Simple Container plugin for AWS, extracted from
-// `pkg/clouds/{aws,pulumi/aws}` per Phase 3+ of
-// forge/docs/design/2026-10-24/sc-plugin-architecture/
-// 07-plugin-first-for-new-clouds.md §8.
+// `pkg/clouds/{aws,pulumi/aws}` as part of the plugin-first migration
+// for new clouds.
 //
 // # Shipped scope (v1)
 //
@@ -97,9 +96,9 @@ type awsPlugin struct {
 // Historically this field did not exist and the PluginVersion below was
 // the literal `"aws-0.0.1"` — so a provision log said nothing about which
 // plugin binary was actually loaded, and the aws plugin pin bumps had no
-// log-level verification. Live-caught 2026-11-23 on the forge#1975 pin
-// bump: the `vaws-0.0.1` pre-engine load line could not confirm which
-// aws plugin was running. The Go linker silently ignores a `-X` whose
+// log-level verification. Live-caught on a plugin pin bump: the
+// `vaws-0.0.1` pre-engine load line could not confirm which aws
+// plugin was running. The Go linker silently ignores a `-X` whose
 // symbol doesn't exist, so the ldflag was landing on nothing. See
 // sc-component-backup#38 for the fleet-wide context.
 var version = "dev"
@@ -174,10 +173,9 @@ func (p *awsPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*scp
 			// publishes revision N+1 on every `containerDefinitions`/`family`
 			// change, AWS retains revision N until no running task uses it,
 			// and the parent FargateService re-references the new ARN on
-			// the same deploy — additive, not destruction. Live-caught on
-			// forge-baas run 42077847984 the moment api 2026.11.19 landed
-			// in the fleet: SC core's S4 destructive-replace guard flagged
-			// every ECS deploy. Immediate unblock shipped as an in-tree
+			// the same deploy — additive, not destruction. Live-caught the
+			// moment api 2026.11.19 landed: SC core's S4 destructive-replace
+			// guard flagged every ECS deploy. Immediate unblock shipped as an in-tree
 			// allowlist in api #556; the plugin now owns the advertisement
 			// per api #557.
 			"aws:ecs/taskDefinition:TaskDefinition",
@@ -197,15 +195,14 @@ func (p *awsPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*scp
 			// carry the ARN (not the bytes) and stay correct across the
 			// replace — no function recreation needed.
 			//
-			// Live-caught 2026-11-17 on backup-smoke-tier4 run 44046724312:
+			// Live-caught on a smoke-test stack:
 			// sc-component-backup's ComputeProcess mints a per-consumer
 			// JWT (`BACKUP_TOKEN`) with fresh iat/exp on every deploy, so
 			// the secretString is replace-forcing by construction. Same
 			// shape applies to every fleet stack with a `cfg.Secrets`
 			// rotation. Rule-2 entry first shipped as an in-tree allowlist
 			// in api #631; the plugin now owns the advertisement per api
-			// #633. See
-			// forge/docs/roadmap/items/sc-plugin-registerable-config-regenerated-types.md.
+			// #633.
 			"aws:secretsmanager/secretVersion:SecretVersion",
 		},
 	}, nil
@@ -302,8 +299,7 @@ func (p *awsPlugin) Provision(ctx context.Context, req *scpluginv1.ProvisionRequ
 	// ApplyT on BucketDomainName. Closing the peer first cancels those
 	// PeerInvokes mid-call.
 	//
-	// Live-caught 2026-12-08 on alphamind-co/devops base-stack provision
-	// (runs 48068860440, 48067985310): `defer peer.Close()` sat below
+	// Live-caught on a base-stack provision: `defer peer.Close()` sat below
 	// `defer runtime.Settle`, so the peer closed while the s3-bucket's
 	// cloudflare NewOverrideHeaderRule / NewRecord PeerInvokes were still
 	// running. The cloudflare plugin logged "context canceled", the
@@ -326,10 +322,10 @@ func (p *awsPlugin) Provision(ctx context.Context, req *scpluginv1.ProvisionRequ
 	}
 
 	// `input.StackParams.StackName` must carry the PARENT CLI name
-	// ("forge-notifier"), not the CHILD stack name
-	// ("forge-notifier--staging"), so drivers that name resources off
+	// ("my-service"), not the CHILD stack name
+	// ("my-service--staging"), so drivers that name resources off
 	// `deployParams.StackName` — most notably `toSecretName(deployParams, …)`
-	// in secrets.go, which produced `forge-notifier--staging--values----*`
+	// in secrets.go, which produced `my-service--staging--values----*`
 	// on state — keep producing byte-identical URNs post-split. The in-tree
 	// deploy path set `StackParams.StackName` to the CLI value
 	// (`params.StackName`). Fall back to `Header.StackName` when the core
@@ -380,8 +376,8 @@ func (p *awsPlugin) Provision(ctx context.Context, req *scpluginv1.ProvisionRequ
 			// So every plugin-deployed image was built with
 			// VERSION=latest, and any Dockerfile doing
 			// `-ldflags "-X main.version=${VERSION}"` baked the literal
-			// string "latest". Live-caught 2026-11-19 on forge-storage,
-			// whose /healthz reported "latest" while the same run logged
+			// string "latest". Live-caught on a service whose /healthz
+			// reported "latest" while the same run logged
 			// `Deploy version: 2026.11.19-fecb8f8`. An ECR tag from June
 			// (…-ecr:2026.06.02-9615b8b) shows it worked before the
 			// plugin split, so this was a regression, not a gap.
@@ -460,7 +456,7 @@ func (p *awsPlugin) Provision(ctx context.Context, req *scpluginv1.ProvisionRequ
 	// Settle then drains pending RegisterResource goroutines so the response
 	// is sent only after each export has reached the monitor. SC core
 	// re-exports them onto its OWN pctx so they land in the parent stack
-	// root — needed for every `uses: [forge-storage]` compute-processor
+	// root — needed for every `uses: [<parent-resource>]` compute-processor
 	// lookup. Needs SC core >= api v2026.10.60.
 	exports, exportsErr := runtime.HarvestExports(ctx, rctx.Pulumi)
 	if exportsErr != nil {
@@ -505,9 +501,9 @@ func (p *awsPlugin) ComputeProcess(ctx context.Context, req *scpluginv1.ComputeP
 	}
 
 	// Parent-env swap: compute processors read their parent's exports
-	// (`forge-storage--staging--bucket-name`) under the parent's env, not
-	// the child's. Live-caught 2026-11-01 on forge-storage isolated run
-	// 41290064279. Now in the shared runtime library.
+	// (`<parent>--staging--bucket-name`) under the parent's env, not the
+	// child's. Live-caught on an isolated-stack run. Now in the shared
+	// runtime library.
 	input := runtime.ResourceInputForComputeProcess(req, parent, cfg)
 
 	// Drain-and-marshal is enforced by runtime.RunComputeProcess. The
@@ -544,8 +540,8 @@ func (p *awsPlugin) ComputeProcess(ctx context.Context, req *scpluginv1.ComputeP
 //
 // Setting env in the plugin's own process is NOT enough — SC core
 // and the plugin are separate OS processes under hashicorp/go-plugin,
-// so os.Setenv does not cross the boundary (live-caught on
-// forge-notifier staging redeploy 2026-10-30).
+// so os.Setenv does not cross the boundary (live-caught on a
+// staging redeploy).
 func (p *awsPlugin) InitStateStore(_ context.Context, req *scpluginv1.InitStateStoreRequest) (*scpluginv1.InitStateStoreResponse, error) {
 	cfg := &awsApi.StateStorageConfig{}
 	if err := decodeInputsAs(req.GetConfig(), cfg); err != nil {
@@ -732,8 +728,8 @@ func yamlRoundTrip(src any, out any) error {
 // decoder on the receiver expects fields flat at the parent level
 // and leaves Site zero, losing Domain/BaseDnsZone/IndexDocument.
 // json.Unmarshal honors the Go field name and re-hydrates Site
-// correctly. Live-caught 2026-11-09 on landing's forge-landing--staging
-// deploy (aws-static-website): empty Domain → s3.NewBucket(ctx,"",...)
+// correctly. Live-caught on an aws-static-website deploy: empty
+// Domain → s3.NewBucket(ctx,"",...)
 // → "resource name argument cannot be empty".
 func jsonRoundTrip(src any, out any) error {
 	b, err := json.Marshal(src)
@@ -927,8 +923,8 @@ func decodeJSONInputsAs[T any](inputs map[string]*scpluginv1.InputValue, out *T)
 // Scalar-only decoding (the earlier shape) dropped every nested map
 // and list, so a stackConfig.image.* block arrived as a bare
 // stackConfig key with no value, and the AWS Lambda driver panicked
-// dereferencing `*ContainerImage`. Live-caught against forge-notifier
-// staging preview 2026-10-30.
+// dereferencing `*ContainerImage`. Live-caught against a staging
+// preview.
 func unwrapInputValue(v *scpluginv1.InputValue) any {
 	if v == nil {
 		return nil
@@ -1020,6 +1016,6 @@ func main() {
 
 // The harvest triad (harvestPctxExports + awaitInputToPlain +
 // anyToInputValue + unwrapPlain) + drainContext are now in
-// api/pkg/plugin/runtime — same shape, Secret-flag-preserving. See
-// forge/docs/design/2026-11-01/plugin-extraction-playbook/ for the trap
-// catalogue this consolidation prevents.
+// api/pkg/plugin/runtime — same shape, Secret-flag-preserving. The
+// plugin extraction playbook catalogues the traps this consolidation
+// prevents.
