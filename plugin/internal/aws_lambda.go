@@ -384,7 +384,7 @@ func Lambda(ctx *sdk.Context, stack api.Stack, input api.ResourceInput, params p
 		// logs on "*". Warned about on every deploy on purpose — a stack that
 		// carries this flag is a finding to work off, not a setting.
 		params.Log.Warn(ctx.Context(),
-			"lambda %q in %q: cloudExtras.wildcardLambdaPolicy is set — the execution role can read EVERY secret and write EVERY log group in this AWS account (incident 2027-01-01). Declare the secrets through ${secret:…}, or name the single action in cloudExtras.awsRoles, and drop this flag.",
+			"lambda %q in %q: cloudExtras.wildcardLambdaPolicy is set — the execution role can read EVERY secret and write EVERY log group in this AWS account. Declare the secrets through ${secret:…}, or name the single action in cloudExtras.awsRoles, and drop this flag.",
 			stack.Name, deployParams.Environment)
 		extraPolicyArgs.Description = sdk.String(fmt.Sprintf("Allows reading secrets in lambda for stack %s", stack.Name))
 		extraPolicyArgs.Policy = sdk.String(lambdaWildcardPolicy(awsCloudExtras.AwsRoles)).ToStringOutput()

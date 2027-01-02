@@ -132,23 +132,22 @@ func lambdaWildcardPolicy(extraActions []string) string {
 // nothing ECS-specific in them, and duplicating them per compute template
 // would be two shapes of the same policy document to keep in sync.
 //
-// Why this matters (incident 2027-01-01, AWS account 645119433725): the
-// unconditional policy grants GetSecretValue on "*", so ANY lambda in the
-// account can read EVERY secret in it — including other stacks' database
-// passwords and signing keys. An attacker who reaches one function's
-// credentials (a leaked execution-role session, an SSRF, an argv injection)
-// reads the whole account's secret material, which is precisely what
-// happened: four sessions of a `runtime-lambda--staging` execution role were
-// used from the intruder's IP, and that role could read everything.
+// Why this matters: an unconditional policy grants GetSecretValue on "*", so
+// ANY lambda in the account can read EVERY secret in it — including other
+// stacks' database passwords and signing keys. An attacker who reaches one
+// function's credentials (a leaked execution-role session, an SSRF, an argv
+// injection) reads the whole account's secret material. This is not
+// hypothetical: a single over-broad execution role is enough to turn one
+// compromised function into account-wide secret disclosure.
 //
 // This is now what a normal deploy produces. It was gated on
 // cloudExtras.leastPrivilegeRoles when it landed (#39/#40), on the argument
 // that a stack reading a secret it did NOT declare through `${secret:…}`
 // would start getting AccessDenied, so the move should be deliberate and
-// per-stack. The incident review rejected that trade: an opt-in flag nobody
-// sets leaves the account exactly as exposed as before — 21 wildcard policies
-// were still live, and every one of them would have been REWRITTEN back to
-// "*" by its stack's next deploy, undoing the manual remediation. The
+// per-stack. Review rejected that trade: an opt-in flag nobody sets leaves an
+// account exactly as exposed as before — every wildcard policy already out
+// there stays live, and each one would be REWRITTEN back to "*" by its
+// stack's next deploy, undoing any manual remediation. The
 // AccessDenied risk is real but it is loud, immediate and recoverable in one
 // flag; the wildcard risk is silent and account-wide. So the default is
 // scoped, and cloudExtras.wildcardLambdaPolicy is the documented, warned-about
